@@ -123,6 +123,8 @@ describe("SS Coding UI Architecture, Mobile Layout & Sidebar Navigation", () => 
 				"components/toast": vi.fn(),
 				"dialogs/prompt": vi.fn(),
 				"dialogs/select": vi.fn(),
+				"lib/config": { BASE_URL: "https://mahesh356.us.cc", STORE_URL: "https://mahesh356.us.cc/plugins" },
+				"lib/customTab": vi.fn(),
 				"lib/openFile": vi.fn(),
 				"lib/openFolder": {
 					__esModule: true,
@@ -177,13 +179,16 @@ describe("SS Coding UI Architecture, Mobile Layout & Sidebar Navigation", () => 
 		expect(primaryBtn).toBeTruthy();
 		expect(openProjectBtn).toBeTruthy();
 
-		// 8 workspace action cards + 3 utility chips
+		// 8 workspace action cards + 4 utility chips (including Plugin Store)
 		expect(
 			rootEl.querySelectorAll(".ss-action-grid .ss-action-card").length,
 		).toBe(8);
 		expect(
 			rootEl.querySelectorAll(".ss-utility-row .ss-utility-chip").length,
-		).toBe(3);
+		).toBe(4);
+		expect(rootEl.querySelector(".ss-utility-row").textContent).toContain(
+			"Plugin Store",
+		);
 
 		primaryBtn.click();
 		openProjectBtn.click();
