@@ -171,6 +171,7 @@ async function loadMorePlugins() {
 		updateHeight($explore);
 	} catch (error) {
 		window.log("error", error);
+		window.toast(classifyStoreError(error).message, 3000);
 	} finally {
 		isLoading = false;
 		stopLoading($explore);
@@ -283,7 +284,19 @@ async function runSearch(query) {
 		updateHeight($searchResult);
 	} catch (error) {
 		window.log("error", error);
-		$searchResult.content = <span className="error">{strings.error}</span>;
+		const msg = classifyStoreError(error).message;
+		$searchResult.content = (
+			<div className="error">
+				<span>{msg}</span>
+				<button
+					type="button"
+					className="btn-retry"
+					onclick={() => runSearch(query)}
+				>
+					Retry
+				</button>
+			</div>
+		);
 	} finally {
 		$searchResult.classList.remove("loading");
 	}
@@ -489,7 +502,7 @@ async function loadInstalled() {
 }
 
 async function loadExplore() {
-	if (this.collapsed) return;
+	if (this?.collapsed) return;
 
 	const health = await helpers.checkAPIHealth();
 	if (!health.ok) {
@@ -499,7 +512,7 @@ async function loadExplore() {
 				<button
 					type="button"
 					className="btn-retry"
-					onclick={() => loadExplore.call(this)}
+					onclick={() => loadExplore.call($explore)}
 				>
 					Retry
 				</button>
@@ -546,7 +559,7 @@ async function loadExplore() {
 				<button
 					type="button"
 					className="btn-retry"
-					onclick={() => loadExplore.call(this)}
+					onclick={() => loadExplore.call($explore)}
 				>
 					Retry
 				</button>
@@ -623,6 +636,7 @@ async function getFilteredPlugins(filterState) {
 	}
 
 	const items = [];
+	let lastError = null;
 
 	while (items.length < LIMIT) {
 		if (filterState.buffer.length) {
@@ -657,9 +671,14 @@ async function getFilteredPlugins(filterState) {
 		} catch (error) {
 			window.log("error", "Failed to fetch filtered plugins:");
 			window.log("error", error);
+			lastError = error;
 			filterState.hasMoreSource = false;
 			break;
 		}
+	}
+
+	if (!items.length && lastError) {
+		throw lastError;
 	}
 
 	while (items.length < LIMIT && filterState.buffer.length) {

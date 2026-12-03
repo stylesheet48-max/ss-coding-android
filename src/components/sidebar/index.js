@@ -276,7 +276,7 @@ function create($container, $toggler) {
 				loader.show();
 
 				await auth.login();
-				user = await auth.getLoggedInUser();
+				user = await auth.getLoggedInUser(true);
 				if (!user) {
 					return;
 				}

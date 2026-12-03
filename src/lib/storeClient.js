@@ -123,8 +123,31 @@ export async function fetchWithTimeout(urlOrPath, options = {}) {
 			: null;
 
 	try {
+		const isStoreApi =
+			typeof config.isStoreApiUrl === "function"
+				? config.isStoreApiUrl(fullUrl)
+				: typeof config.API_BASE === "string" &&
+					fullUrl.startsWith(config.API_BASE);
+		const headers = new Headers(init.headers || {});
+		if (isStoreApi) {
+			if (!headers.has("x-requested-with")) {
+				headers.set("x-requested-with", "XMLHttpRequest");
+			}
+			const token =
+				typeof window !== "undefined" ? window.__sscAuthToken : null;
+			if (
+				token &&
+				!headers.has("x-auth-token") &&
+				!headers.has("authorization")
+			) {
+				headers.set("x-auth-token", token);
+			}
+		}
+
 		return await fetch(fullUrl, {
 			...init,
+			headers,
+			...(isStoreApi && !init.credentials ? { credentials: "include" } : {}),
 			...(controller && !init.signal ? { signal: controller.signal } : {}),
 		});
 	} catch (error) {
@@ -158,6 +181,8 @@ export async function fetchStoreJson(urlOrPath, options = {}) {
 		});
 	}
 }
+
+export const fetchJsonSafe = fetchStoreJson;
 
 /**
  * Probes Store health endpoint cleanly for UI diagnostics.

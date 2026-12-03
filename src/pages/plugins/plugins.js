@@ -462,9 +462,36 @@ export default function PluginsInclude(updates) {
 				$list.all.setAttribute("empty-msg", strings["no plugins found"]);
 			}
 		} catch (error) {
-			$list.all.setAttribute("empty-msg", strings["error"]);
+			const msg = classifyStoreError(error).message;
+			$list.all.setAttribute("empty-msg", msg);
 			console.error("Failed to filter plugins:", error);
 			hasMore = false;
+			if (
+				isInitial &&
+				!plugins.all.length &&
+				!$list.all.querySelector(".store-error-state")
+			) {
+				$list.all.append(
+					<div
+						className="store-error-state"
+						style={{ padding: "24px 16px", textAlign: "center" }}
+					>
+						<p style={{ margin: "0 0 12px", opacity: 0.85 }}>{msg}</p>
+						<button
+							type="button"
+							className="btn"
+							onclick={() => {
+								hasMore = true;
+								filterState.hasMoreSource = true;
+								filterState.nextPage = 1;
+								getFilteredPlugins(filterState, true);
+							}}
+						>
+							Retry
+						</button>
+					</div>,
+				);
+			}
 		} finally {
 			isLoading = false;
 		}
@@ -504,6 +531,7 @@ export default function PluginsInclude(updates) {
 		}
 
 		const items = [];
+		let lastError = null;
 
 		while (items.length < LIMIT) {
 			if (filterState.buffer.length) {
@@ -537,9 +565,14 @@ export default function PluginsInclude(updates) {
 				filterState.buffer.push(...matched);
 			} catch (error) {
 				console.error("Failed to fetch filtered plugins:", error);
+				lastError = error;
 				filterState.hasMoreSource = false;
 				break;
 			}
+		}
+
+		if (!items.length && lastError) {
+			throw lastError;
 		}
 
 		while (items.length < LIMIT && filterState.buffer.length) {
@@ -763,6 +796,12 @@ export default function PluginsInclude(updates) {
 			}
 		} catch (error) {
 			window.log("error", error);
+			const info = classifyStoreError(error);
+			$list.owned.setAttribute(
+				"empty-msg",
+				info.status === 401 ? strings["login-to-view"] : info.message,
+			);
+			return;
 		}
 
 		for (const plugin of plugins.owned) {

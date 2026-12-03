@@ -164,14 +164,15 @@ class AuthService {
 			throw new StoreApiError(info.message, info);
 		} catch (error) {
 			const info = classifyStoreError(error);
+			const cachedRaw = localStorage.getItem(CACHE_USER_KEY);
 			if (
 				(info.code === "OFFLINE" ||
 					info.code === "TIMEOUT" ||
 					info.code === "NETWORK") &&
-				CACHE_USER_KEY in localStorage
+				cachedRaw
 			) {
 				try {
-					return JSON.parse(localStorage.getItem(CACHE_USER_KEY));
+					return JSON.parse(cachedRaw);
 				} catch {}
 			}
 			console.error("Unable to fetch user info:", info.message, error);

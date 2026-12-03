@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+
 import JSZip from "jszip";
+import { afterEach, expect, it, vi } from "vitest";
 import strings from "../../src/lang/en-us.json";
 import { loadSourceModule } from "../helpers/loadSourceModule";
 
@@ -20,10 +21,18 @@ it("validates trusted store origins and store API URLs in config", () => {
 	expect(config.BASE_URL).toBe("https://store.example.com");
 	expect(config.API_BASE).toBe("https://store.example.com/api/v1");
 	expect(config.STORE_URL).toBe("https://store.example.com/plugins");
-	expect(config.isTrustedStoreUrl("https://store.example.com/api/v1/plugin/demo")).toBe(true);
-	expect(config.isTrustedStoreUrl("https://evil.example.com/plugin/demo.zip")).toBe(false);
-	expect(config.isStoreApiUrl("https://store.example.com/api/v1/login")).toBe(true);
-	expect(config.isStoreApiUrl("https://other.example.com/api/login")).toBe(false);
+	expect(
+		config.isTrustedStoreUrl("https://store.example.com/api/v1/plugin/demo"),
+	).toBe(true);
+	expect(
+		config.isTrustedStoreUrl("https://evil.example.com/plugin/demo.zip"),
+	).toBe(false);
+	expect(config.isStoreApiUrl("https://store.example.com/api/v1/login")).toBe(
+		true,
+	);
+	expect(config.isStoreApiUrl("https://other.example.com/api/login")).toBe(
+		false,
+	);
 });
 
 it("routes verified HTTPS App Links and sscoding://plugin/open intents cleanly", async () => {
@@ -122,7 +131,10 @@ it("rejects corrupted ZIPs and SHA-256 checksum mismatches before extracting", a
 			"utils/helpers": { error: vi.fn() },
 			"utils/Url": { join: (...parts) => parts.join("/") },
 			"utils/version": { isVersionGreater: () => false },
-			"lib/config": { BASE_URL: "https://store.example.com", API_BASE: "https://store.example.com/api/v1" },
+			"lib/config": {
+				BASE_URL: "https://store.example.com",
+				API_BASE: "https://store.example.com/api/v1",
+			},
 			"./installState": { new: async () => ({}) },
 			"./loadPlugins": { loadPluginWithTimeout: vi.fn() },
 		},
@@ -138,11 +150,19 @@ it("rejects corrupted ZIPs and SHA-256 checksum mismatches before extracting", a
 		},
 	);
 
-	await expect(installPlugin("demo.plug", "Demo")).rejects.toThrow(/Invalid or corrupted plugin ZIP/);
+	await expect(installPlugin("demo.plug", "Demo")).rejects.toThrow(
+		/Invalid or corrupted plugin ZIP/,
+	);
 	expect(destroySpy).toHaveBeenCalled();
 
 	// Valid PK header but wrong SHA-256 checksum
-	mockedBuffer = new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new Array(24).fill(1)]).buffer;
+	mockedBuffer = new Uint8Array([
+		0x50,
+		0x4b,
+		0x03,
+		0x04,
+		...new Array(24).fill(1),
+	]).buffer;
 	await expect(
 		installPlugin("demo.plug", "Demo", undefined, false, {
 			expectedSha256: "0".repeat(64),
@@ -259,7 +279,9 @@ it("attaches credentials, CSRF header, and app token only for store API URLs in 
 		},
 	);
 
-	await mockWindow.fetch("https://store.example.com/api/v1/login", { method: "DELETE" });
+	await mockWindow.fetch("https://store.example.com/api/v1/login", {
+		method: "DELETE",
+	});
 	expect(nativeFetch).toHaveBeenCalledTimes(1);
 	const [, storeOpts] = nativeFetch.mock.calls[0];
 	expect(storeOpts.credentials).toBe("include");
@@ -286,7 +308,13 @@ it("checks plugin updates via batch /api/v1/plugins/check-updates endpoint", asy
 		{
 			fileSystem: () => ({
 				exists: async (p) => p.endsWith("plugin.json"),
-				lsDir: async () => [{ name: "demo.plug", url: "file:///plugins/demo.plug", isDirectory: true }],
+				lsDir: async () => [
+					{
+						name: "demo.plug",
+						url: "file:///plugins/demo.plug",
+						isDirectory: true,
+					},
+				],
 				readFile: async () => ({ id: "demo.plug", version: "1.0.0" }),
 			}),
 			"utils/Url": { join: (...parts) => parts.join("/") },
@@ -321,22 +349,33 @@ it("classifies store HTTP, offline, timeout, and invalid JSON errors accurately 
 		{
 			"lib/config": {
 				API_BASE: "https://mahesh356.us.cc/api/v1",
+				isStoreApiUrl: (url) => url.startsWith("https://mahesh356.us.cc/api/"),
 			},
 		},
 		{
 			fetch: fetchMock,
+			Headers,
+			window: { __sscAuthToken: "sess-xyz" },
 			navigator: mockNavigator,
 			AbortController,
 		},
 	);
 
-	fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, status: "ok" }) });
+	fetchMock.mockResolvedValueOnce({
+		ok: true,
+		status: 200,
+		json: async () => ({ ok: true, status: "ok" }),
+	});
 	const okHealth = await clientMod.checkStoreHealth();
 	expect(okHealth.ok).toBe(true);
 	expect(fetchMock).toHaveBeenCalledWith(
 		"https://mahesh356.us.cc/api/v1/health",
-		expect.any(Object),
+		expect.objectContaining({ credentials: "include" }),
 	);
+	expect(fetchMock.mock.calls[0][1].headers.get("x-auth-token")).toBe(
+		"sess-xyz",
+	);
+	expect(clientMod.fetchJsonSafe).toBe(clientMod.fetchStoreJson);
 
 	fetchMock.mockResolvedValueOnce({ ok: false, status: 404 });
 	const missingHealth = await clientMod.checkStoreHealth();
@@ -384,7 +423,13 @@ it("handles 401 session expiry, 404/500 errors, and offline cache fallback clean
 			"./storeClient": loadSourceModule(
 				"src/lib/storeClient.js",
 				{ "lib/config": { API_BASE: "https://mahesh356.us.cc/api/v1" } },
-				{ fetch: fetchMock, navigator: { onLine: true }, AbortController },
+				{
+					fetch: fetchMock,
+					Headers,
+					window: mockWindow,
+					navigator: { onLine: true },
+					AbortController,
+				},
 			),
 		},
 		{
@@ -403,6 +448,10 @@ it("handles 401 session expiry, 404/500 errors, and offline cache fallback clean
 	});
 	const user = await authMod.default.getLoggedInUser(true);
 	expect(user.github).toBe("dev");
+
+	fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+	const cachedUser = await authMod.default.getLoggedInUser(true);
+	expect(cachedUser.github).toBe("dev");
 
 	fetchMock.mockResolvedValueOnce({ ok: false, status: 404 });
 	await expect(authMod.default.getLoggedInUser(true)).rejects.toMatchObject({
