@@ -205,6 +205,14 @@ function create($container, $toggler) {
 					<div className="user-menu-name"></div>
 					<div className="user-menu-email"></div>
 				</div>
+				<div className="user-menu-item" onclick={handleSyncAccount}>
+					<span className="icon sync"></span>
+					Sync account
+				</div>
+				<div className="user-menu-item" onclick={handleOpenStoreProfile}>
+					<span className="icon open_in_new"></span>
+					Store profile
+				</div>
 				<div className="user-menu-item" onclick={handleLogout}>
 					<span className="icon logout"></span>
 					{strings.logout}
@@ -305,8 +313,33 @@ function create($container, $toggler) {
 			}
 		} catch (error) {
 			console.error("Error checking login status:", error);
+			toast(error?.message || strings.error || "Sign-in failed");
 		} finally {
 			loader.destroy();
+		}
+	}
+
+	async function handleSyncAccount() {
+		userContextMenu.el.classList.remove("active");
+		document.removeEventListener("click", handleClickOutside);
+		try {
+			const synced = await auth.syncAccount?.();
+			updateSidebarAvatar();
+			toast(
+				synced?.user
+					? `Synced @${synced.user.github || synced.user.name}`
+					: "Account synced",
+			);
+		} catch (error) {
+			toast(error?.message || "Unable to sync account");
+		}
+	}
+
+	function handleOpenStoreProfile() {
+		userContextMenu.el.classList.remove("active");
+		document.removeEventListener("click", handleClickOutside);
+		if (system?.openInBrowser) {
+			system.openInBrowser(`${config.BASE_URL}/profile`);
 		}
 	}
 
@@ -351,22 +384,42 @@ function create($container, $toggler) {
 
 	async function updateSidebarAvatar() {
 		const defaultAvatar = <span className="icon account_circle" />;
-		const user = await auth.getLoggedInUser();
+		const accountLabel = $container.querySelector(".ss-account-label");
+		let user = null;
+		try {
+			user = await auth.getLoggedInUser();
+		} catch {
+			user = auth.getCachedUser?.() || null;
+		}
 
 		userAvatar.content = defaultAvatar;
 
 		if (!user) {
+			if (accountLabel) {
+				accountLabel.textContent = strings["login"] || "Account";
+			}
 			return;
+		}
+
+		if (accountLabel) {
+			accountLabel.textContent = user.github
+				? `@${user.github}`
+				: user.name || "Account";
 		}
 
 		defaultAvatar.classList.add("avatar-loading");
 
 		const img = <img alt="User avatar" className="avatar" />;
-		const avatarFile = await getUserAvatar(user);
+		let avatarFile = null;
+		try {
+			avatarFile = await getUserAvatar(user);
+		} catch {
+			avatarFile = null;
+		}
 
 		img.src = avatarFile
 			? await helpers.toInternalUri(avatarFile)
-			: generateInitialsAvatar(user.name);
+			: generateInitialsAvatar(user.name || user.github || "SS");
 		img.onload = () => defaultAvatar.replaceWith(img);
 	}
 

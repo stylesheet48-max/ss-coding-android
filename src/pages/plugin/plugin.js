@@ -1,16 +1,21 @@
 import "./plugin.scss";
 import fsOperation from "fileSystem";
 import Page from "components/page";
+import Sidebar from "components/sidebar";
+import toast from "components/toast";
 import alert from "dialogs/alert";
+import confirm from "dialogs/confirm";
 import loader from "dialogs/loader";
 import { addIntentHandler, removeIntentHandler } from "handlers/intent";
 import purchaseListener from "handlers/purchase";
+import acode from "lib/acode";
 import actionStack from "lib/actionStack";
 import auth, { loginEvents } from "lib/auth";
 import config from "lib/config";
 import customTab from "lib/customTab";
 import installPlugin from "lib/installPlugin";
 import InstallState from "lib/installState";
+import loadPlugin from "lib/loadPlugin";
 import settings from "lib/settings";
 import { interstitialAd } from "lib/startAd";
 import markdownIt from "markdown-it";
@@ -33,12 +38,14 @@ let $lastPluginPage;
  * @param {() => void} [onInstall]
  * @param {() => void} [onUninstall]
  * @param {boolean} [installOnRender]
+ * @param {{ metaUrl?: string|null, sourceUrl?: string|null }} [remoteOptions]
  */
 export default async function PluginInclude(
 	id,
 	onInstall,
 	onUninstall,
 	installOnRender,
+	remoteOptions = {},
 ) {
 	if ($lastPluginPage) {
 		$lastPluginPage.hide();
@@ -56,11 +63,16 @@ export default async function PluginInclude(
 	let product;
 	let purchaseToken;
 	let $settingsIcon;
+	let $storeIcon;
 	let minVersionCode = -1;
 	let isSupported = true;
 	let unsupportedEditor;
 	let refundHandlerSet = false;
 	let purchaseHandlerSet = false;
+	let remoteError = null;
+	const isDeepLinked = Boolean(
+		remoteOptions?.metaUrl || remoteOptions?.sourceUrl || remoteOptions?.mode,
+	);
 
 	actionStack.push({
 		id: "plugin",
@@ -153,15 +165,59 @@ export default async function PluginInclude(
 		await (async () => {
 			try {
 				loader.showTitleLoader();
-				if (isValidSource(plugin.source)) {
-					const remotePlugin = await fsOperation(
-						config.API_BASE,
-						`plugin/${id}`,
-					)
-						.readFile("json")
-						.catch(() => null);
+				const deepLinkMetaUrl = config.isTrustedStoreUrl(remoteOptions?.metaUrl)
+					? remoteOptions.metaUrl
+					: null;
+				const deepLinkSourceUrl = config.isTrustedStoreUrl(
+					remoteOptions?.sourceUrl,
+				)
+					? remoteOptions.sourceUrl
+					: null;
+
+				if (deepLinkMetaUrl || isDeepLinked || isValidSource(plugin.source)) {
+					let remotePlugin = null;
+					const trustedInfoUrl = `${config.API_BASE}/app/install-info/${encodeURIComponent(id)}`;
+					try {
+						const infoRes = await fetch(trustedInfoUrl);
+						if (infoRes.ok) {
+							const payload = await infoRes.json().catch(() => null);
+							remotePlugin = payload?.plugin || payload;
+						} else if (infoRes.status === 404) {
+							remoteError =
+								"Plugin not found or not published in SS Coding Store.";
+						} else if (infoRes.status >= 500) {
+							remoteError = `Plugin Store API unavailable (HTTP ${infoRes.status}).`;
+						}
+					} catch {
+						remoteError = "Unable to connect to SS Coding Plugin Store.";
+					}
+
+					if (!remotePlugin && !remoteError) {
+						const fallbackUrl =
+							deepLinkMetaUrl ||
+							`${config.API_BASE}/plugin/${encodeURIComponent(id)}`;
+						try {
+							const res = await fetch(fallbackUrl);
+							if (res.ok) {
+								remotePlugin = await res.json().catch(() => null);
+							} else if (res.status === 404) {
+								remoteError = "Plugin not found in SS Coding Store.";
+							}
+						} catch {
+							remoteError = "Unable to connect to SS Coding Plugin Store.";
+						}
+					}
 
 					if (cancelled || !remotePlugin) return;
+					remoteError = null;
+
+					if (
+						deepLinkSourceUrl &&
+						!remotePlugin.download_url &&
+						!remotePlugin.source
+					) {
+						remotePlugin.source = deepLinkSourceUrl;
+					}
 
 					if (
 						installed &&
@@ -212,8 +268,27 @@ export default async function PluginInclude(
 			}
 		})();
 
-		$page.settitle(plugin.name);
+		$page.settitle(plugin.name || id);
 		render();
+
+		if (remoteOptions?.mode === "open" && installed && !update) {
+			await openInstalledPlugin();
+			return;
+		}
+		if (remoteOptions?.mode === "open" && !installed) {
+			toast(`${plugin.name || id} is not installed yet.`);
+		}
+
+		if (remoteOptions?.mode === "update") {
+			if (installed && update) {
+				$page.get('[data-type="update"]')?.click();
+			} else if (installed) {
+				toast(`${plugin.name || id} is already up to date.`);
+			} else {
+				$page.get('[data-type="install"], [data-type="buy"]')?.click();
+			}
+			return;
+		}
 
 		if (installOnRender && !installed) {
 			const $button = $page.get('[data-type="install"], [data-type="buy"]');
@@ -226,23 +301,104 @@ export default async function PluginInclude(
 		loader.removeTitleLoader();
 	}
 
+	async function openInstalledPlugin() {
+		const disabledMap = settings.value.pluginsDisabled || {};
+		if (disabledMap[id]) {
+			delete disabledMap[id];
+			await settings.update({ pluginsDisabled: disabledMap }, false);
+			await loadPlugin(id);
+		}
+
+		const pluginSettings = settings.uiSettings[`plugin-${id}`];
+		if (pluginSettings) {
+			pluginSettings.show();
+			return;
+		}
+
+		const sidebarIcon = Sidebar.el?.querySelector(
+			`.app-icons-container [data-id="${id}"]`,
+		);
+		if (sidebarIcon) {
+			Sidebar.show();
+			sidebarIcon.click();
+			return;
+		}
+
+		toast(`${plugin.name || id} is active in SS Coding`);
+	}
+
 	async function install() {
 		try {
+			const trustedDownload =
+				plugin.download_url && config.isTrustedStoreUrl(plugin.download_url)
+					? plugin.download_url
+					: remoteOptions?.sourceUrl &&
+							config.isTrustedStoreUrl(remoteOptions.sourceUrl)
+						? remoteOptions.sourceUrl
+						: null;
+			const packageSource = trustedDownload || plugin.source || id;
+			const sourceHost = (() => {
+				try {
+					return new URL(packageSource, config.BASE_URL).host;
+				} catch {
+					return new URL(config.BASE_URL).host;
+				}
+			})();
+			const permText =
+				plugin.permissions_summary ||
+				"Executes JavaScript inside SS Coding with access to editor, commands, and workspace APIs.";
+			const shaHint = plugin.sha256
+				? `\nSHA-256: ${plugin.sha256.slice(0, 16)}…`
+				: "";
+			const compatWarning = !isSupported
+				? `\nCompatibility Warning: Built for ${unsupportedEditor || "legacy"} editor; some features may not work in SS Coding (CodeMirror 6).`
+				: "";
+			const versionLine =
+				installed && update
+					? `v${currentVersion || "?"} → v${plugin.version || "?"}`
+					: `v${plugin.version || "?"}`;
+			const confirmed = await confirm(
+				update
+					? strings.update || "Update Plugin"
+					: strings.installer || "Install Plugin",
+				`${update ? "Update" : "Install"} "${plugin.name || id}" (${versionLine}) by ${plugin.author || "Unknown"}?\n\nSource: ${sourceHost}${shaHint}\nPermissions: ${permText}${compatWarning}`,
+				true,
+			);
+			if (!confirmed) return;
+
 			await Promise.all([
 				loadAd(this),
-				installPlugin(plugin.source || id, plugin.name, purchaseToken),
+				installPlugin(packageSource, plugin.name, purchaseToken, false, {
+					expectedId: id,
+					expectedSha256: plugin.sha256 || null,
+					expectedVersion: plugin.version || null,
+				}),
 			]);
 			if (onInstall) onInstall(plugin);
 			installed = true;
 			update = false;
+			currentVersion = "";
 			if (!plugin.price) {
 				await helpers.showInterstitialIfReady();
 			}
 			render();
+
+			const openNow = await confirm(
+				plugin.name || id,
+				`${plugin.name || id} is ready. Open ${plugin.name || id} now?`,
+				true,
+			);
+			if (openNow) {
+				await openInstalledPlugin();
+			}
 		} catch (err) {
 			window.log("error", err);
 			helpers.error(err);
 		}
+	}
+
+	function openInStore() {
+		customTab(`${config.BASE_URL}/plugin/${encodeURIComponent(id)}`);
 	}
 
 	async function uninstall() {
@@ -422,6 +578,45 @@ export default async function PluginInclude(
 	}
 
 	async function render() {
+		if (!plugin?.name && remoteError && !installed) {
+			$page.settitle(id);
+			$page.body = (
+				<div className="main" id="plugin" style={{ padding: "24px" }}>
+					<div
+						className="ss-glass-card"
+						style={{
+							padding: "20px",
+							borderRadius: "16px",
+							textAlign: "center",
+						}}
+					>
+						<span
+							className="icon warning"
+							style={{ fontSize: "2rem", color: "var(--error-text-color)" }}
+						/>
+						<h2 style={{ margin: "10px 0 6px" }}>{id}</h2>
+						<p style={{ opacity: 0.8, marginBottom: "16px" }}>{remoteError}</p>
+						<button
+							type="button"
+							className="btn btn-install"
+							onclick={() => {
+								$page.hide();
+								PluginInclude(
+									id,
+									onInstall,
+									onUninstall,
+									installOnRender,
+									remoteOptions,
+								);
+							}}
+						>
+							Retry
+						</button>
+					</div>
+				</div>
+			);
+			return;
+		}
 		const pluginSettings = settings.uiSettings[`plugin-${plugin.id}`];
 		$page.body = view({
 			...plugin,
@@ -439,7 +634,7 @@ export default async function PluginInclude(
 				})
 				.use(markdownItTaskLists)
 				.use(markdownItFootnote)
-				.render(plugin.description),
+				.render(plugin.description || ""),
 			changelogs: plugin.changelogs
 				? markdownIt({ html: true, xhtmlOut: true })
 						.use(MarkdownItGitHubAlerts)
@@ -463,6 +658,7 @@ export default async function PluginInclude(
 			refund,
 			install,
 			uninstall,
+			openPlugin: openInstalledPlugin,
 			currentVersion,
 			minVersionCode,
 			isSupported,
@@ -557,6 +753,22 @@ export default async function PluginInclude(
 			pre.appendChild(copyButton);
 		});
 
+		if ($storeIcon) {
+			$storeIcon.remove();
+			$storeIcon = null;
+		}
+		if (plugin?.id && isValidSource(plugin.source)) {
+			$storeIcon = (
+				<span
+					attr-action="open-in-store"
+					title="Open in SS Coding Plugin Store"
+					className="icon open_in_new"
+					onclick={openInStore}
+				></span>
+			);
+			$page.header.append($storeIcon);
+		}
+
 		if ($settingsIcon) {
 			$settingsIcon.remove();
 			$settingsIcon = null;
@@ -599,7 +811,20 @@ export default async function PluginInclude(
 }
 
 function isValidSource(source) {
-	return source ? source.startsWith(Url.join(config.API_BASE, "plugin")) : true;
+	return source
+		? source.startsWith(Url.join(config.API_BASE, "plugin")) ||
+				isSafeRemoteUrl(source)
+		: true;
+}
+
+function isSafeRemoteUrl(url) {
+	if (!url || typeof url !== "string") return false;
+	try {
+		const parsed = new URL(url.trim());
+		return parsed.protocol === "https:" || parsed.protocol === "http:";
+	} catch {
+		return false;
+	}
 }
 
 function isPluginEditorSupported(supportedEditor) {

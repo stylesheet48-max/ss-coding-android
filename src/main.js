@@ -82,8 +82,13 @@ ajax.response = (xhr) => {
 };
 
 ajax.configure = (xhr, url) => {
-	if (url.includes("acode.app/api")) {
+	if (config.isStoreApiUrl(url)) {
 		xhr.withCredentials = true;
+		if (window.__sscAuthToken) {
+			try {
+				xhr.setRequestHeader("x-auth-token", window.__sscAuthToken);
+			} catch {}
+		}
 	}
 };
 
@@ -418,7 +423,7 @@ async function onDeviceReady() {
 		navigator.onLine
 	) {
 		cordova.plugin.http.sendRequest(
-			"https://api.github.com/repos/Acode-Foundation/Acode/releases/latest",
+			"https://api.github.com/repos/stylesheet48-max/ss-coding-android/releases/latest",
 			{
 				method: "GET",
 				responseType: "json",

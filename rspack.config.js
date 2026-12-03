@@ -196,6 +196,7 @@ module.exports = (env, options) => {
         __DEV_HOST__: JSON.stringify(devHost),
         __DEV_PORT__: JSON.stringify(devPort),
         __DEV_PROTO__: JSON.stringify(devProto),
+        __SSC_STORE_BASE_URL__: JSON.stringify(process.env.SSC_STORE_BASE_URL || 'https://mahesh356.us.cc'),
       }),
       new rspack.CssExtractRspackPlugin({
         filename: '[name].css',

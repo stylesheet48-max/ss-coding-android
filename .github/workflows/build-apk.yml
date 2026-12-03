@@ -53,7 +53,7 @@ jobs:
       - name: Run TypeScript check & unit tests
         run: |
           npm run typecheck
-          npm test
+          npx vitest run --maxWorkers=2 --testTimeout=30000
 
       - name: Configure Cordova Android & plugins
         env:
@@ -70,36 +70,58 @@ jobs:
       - name: Build production WebView bundle & installable APK
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
+          SSC_STORE_BASE_URL: ${{ vars.SSC_STORE_BASE_URL || 'https://mahesh356.us.cc' }}
         run: |
           node ./utils/config.js p paid
           npx rspack --mode production --env platform=android --env mode=p
           npx cordova build android --debug
           ls -lh platforms/android/app/build/outputs/apk/debug/
 
-      - name: Generate signing keystore & build release APK + AAB
+      - name: Sign & build release APK + AAB
         id: release_build
-        continue-on-error: true
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           KEYSTORE_PATH="/tmp/sscoding-release.jks"
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE_PATH" \
-            -storetype PKCS12 \
-            -alias sscoding \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass sscoding123 \
-            -keypass sscoding123 \
-            -dname "CN=SS Coding, OU=Mobile, O=Stylesheet, L=Bengaluru, S=KA, C=IN"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            echo "Using persistent repository signing keystore (alias: $KEY_ALIAS)"
+          else
+            STORE_PASS="sscoding123"
+            KEY_ALIAS="sscoding"
+            KEY_PASS="sscoding123"
+            echo "Notice: ANDROID_KEYSTORE_BASE64 secret not configured; generating temporary keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=SS Coding, OU=Mobile, O=Stylesheet, L=Bengaluru, S=KA, C=IN"
+          fi
+
+          mkdir -p artifacts
+          keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" \
+            | grep -E "SHA256:|Alias name:" > artifacts/release-sha256.txt || true
+          cat artifacts/release-sha256.txt || true
 
           cat > build.json <<EOF
           {
             "android": {
               "release": {
                 "keystore": "$KEYSTORE_PATH",
-                "storePassword": "sscoding123",
-                "alias": "sscoding",
-                "password": "sscoding123",
+                "storePassword": "$STORE_PASS",
+                "alias": "$KEY_ALIAS",
+                "password": "$KEY_PASS",
                 "keystoreType": "PKCS12"
               }
             }
@@ -121,7 +143,8 @@ jobs:
             cp platforms/android/app/build/outputs/bundle/release/*.aab artifacts/ss-coding-release.aab
           fi
           ls -lh artifacts/
-          sha256sum artifacts/*
+          sha256sum artifacts/* > artifacts/checksums.sha256
+          cat artifacts/checksums.sha256
 
       - name: Upload APK & AAB artifacts
         uses: actions/upload-artifact@v4
@@ -137,6 +160,7 @@ jobs:
           name: SS Coding v1.13.5 (Build ${{ github.run_number }})
           body: |
             Automated build of **SS Coding** (`com.stylesheet.sscoding`).
-            - `ss-coding-debug.apk`: Production WebView bundle packaged in an installable APK.
-            - `ss-coding-release.apk` / `ss-coding-release.aab` (if generated).
+            - `ss-coding-release.apk` / `ss-coding-debug.apk`: Production WebView bundle packaged in an installable APK.
+            - `ss-coding-release.aab`: Android App Bundle for Play Store distribution.
+            - `release-sha256.txt` & `checksums.sha256`: Signing certificate SHA-256 (for `ANDROID_APP_SHA256_FINGERPRINTS` on the store) and artifact digests.
           files: artifacts/*

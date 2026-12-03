@@ -85,12 +85,27 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.slideshow" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.template" />
             </intent-filter>
-            <!-- Allow app to open using url from browser -->
-            <intent-filter android:autoVerify="true">
+            <!-- Allow app to open using custom sscoding:// deep link -->
+            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="sscoding" />
+            </intent-filter>
+            <!-- Verified HTTPS Android App Links for Plugin Store integration -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="sscoding.app" android:pathPrefix="/plugin/" />
+                <data android:scheme="https" android:host="sscoding.app" android:path="/plugins" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="mahesh356.us.cc" android:pathPrefix="/plugin/" />
+                <data android:scheme="https" android:host="mahesh356.us.cc" android:path="/plugins" />
             </intent-filter>
         </config-file>
 

@@ -1,9 +1,25 @@
-// automatically include credentials for acode.app API requests
+import config from "./config";
+
+// Automatically include credentials (and app session token when available) for SS Coding Store API requests
 (function () {
 	const _fetch = window.fetch;
 	window.fetch = function (url, options) {
-		if (typeof url === "string" && url.includes("acode.app/api")) {
-			options = { ...options, credentials: "include" };
+		if (typeof url === "string" && config.isStoreApiUrl(url)) {
+			const nextOptions = { ...options, credentials: "include" };
+			const headers = new Headers(nextOptions.headers || {});
+			if (!headers.has("x-requested-with")) {
+				headers.set("x-requested-with", "XMLHttpRequest");
+			}
+			const token = window.__sscAuthToken;
+			if (
+				token &&
+				!headers.has("x-auth-token") &&
+				!headers.has("authorization")
+			) {
+				headers.set("x-auth-token", token);
+			}
+			nextOptions.headers = headers;
+			options = nextOptions;
 		}
 		return _fetch.call(this, url, options);
 	};

@@ -5,6 +5,8 @@ import Sidebar from "components/sidebar";
 import toast from "components/toast";
 import prompt from "dialogs/prompt";
 import select from "dialogs/select";
+import config from "lib/config";
+import customTab from "lib/customTab";
 import openFile from "lib/openFile";
 import openFolder, { addedFolder } from "lib/openFolder";
 import projects from "lib/projects";
@@ -361,6 +363,15 @@ export default function HomeDashboard() {
 						icon="extension"
 						label={strings.plugins || "Plugins"}
 						onClick={() => acode.exec("open", "plugins")}
+					/>
+					<UtilityChip
+						icon="public"
+						label="Plugin Store"
+						onClick={() =>
+							customTab(config.STORE_URL).catch(() =>
+								system.openInBrowser(config.STORE_URL),
+							)
+						}
 					/>
 					<UtilityChip
 						icon="apps"

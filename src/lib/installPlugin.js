@@ -7,7 +7,7 @@ import JSZip from "jszip";
 import helpers from "utils/helpers";
 import Url from "utils/Url";
 import { isVersionGreater } from "utils/version";
-import config from "./config";
+import config from "lib/config";
 import InstallState from "./installState";
 import { loadPluginWithTimeout } from "./loadPlugins";
 
@@ -22,16 +22,18 @@ let depsLoaders;
  * @param {string} name
  * @param {string} purchaseToken
  * @param {boolean} isDependency
+ * @param {{ expectedSha256?: string|null, expectedVersion?: string|null, expectedId?: string|null }} [installOptions]
  */
 export default async function installPlugin(
 	id,
 	name,
 	purchaseToken,
 	isDependency,
+	installOptions = {},
 ) {
 	if (!isDependency) {
 		loaderDialog = loader.create(name || "Plugin", strings.installing, {
-			timeout: 6000,
+			timeout: 15000,
 		});
 		depsLoaders = [];
 	}
@@ -61,6 +63,28 @@ export default async function installPlugin(
 		pluginDir = Url.join(PLUGIN_DIR, id);
 	} else {
 		pluginUrl = id;
+		if (
+			typeof config.isStoreApiUrl === "function" &&
+			config.isStoreApiUrl(pluginUrl) &&
+			typeof URL === "function"
+		) {
+			try {
+				const parsedUrl = new URL(pluginUrl, config.BASE_URL);
+				if (typeof device !== "undefined" && device?.uuid && !parsedUrl.searchParams.has("device")) {
+					parsedUrl.searchParams.set("device", device.uuid);
+				}
+				if (purchaseToken && !parsedUrl.searchParams.has("token")) {
+					parsedUrl.searchParams.set("token", purchaseToken);
+				}
+				if (typeof BuildInfo !== "undefined" && BuildInfo?.packageName && !parsedUrl.searchParams.has("package")) {
+					parsedUrl.searchParams.set("package", BuildInfo.packageName);
+				}
+				if (typeof device !== "undefined" && device?.version && !parsedUrl.searchParams.has("version")) {
+					parsedUrl.searchParams.set("version", device.version);
+				}
+				pluginUrl = parsedUrl.toString();
+			} catch {}
+		}
 	}
 
 	try {
@@ -69,16 +93,19 @@ export default async function installPlugin(
 		let plugin;
 		if (
 			pluginUrl.includes(config.API_BASE) ||
+			pluginUrl.includes(config.LEGACY_API_BASE || config.BASE_URL) ||
 			pluginUrl.startsWith("file:") ||
 			pluginUrl.startsWith("content:")
 		) {
-			// Use fsOperation for Acode registry URL
+			// Use fsOperation for SS Coding registry URL
 			plugin = await fsOperation(pluginUrl).readFile(
 				undefined,
 				(loaded, total) => {
-					loaderDialog.setMessage(
-						`${strings.loading} ${((loaded / total) * 100).toFixed(2)}%`,
-					);
+					if (total > 0) {
+						loaderDialog.setMessage(
+							`${strings.loading} ${((loaded / total) * 100).toFixed(2)}%`,
+						);
+					}
 				},
 			);
 		} else {
@@ -102,6 +129,8 @@ export default async function installPlugin(
 		}
 
 		if (plugin) {
+			await verifyArchiveBuffer(plugin, installOptions?.expectedSha256);
+
 			const zip = new JSZip();
 			await zip.loadAsync(plugin);
 
@@ -109,10 +138,50 @@ export default async function installPlugin(
 				throw new Error(strings["invalid plugin"]);
 			}
 
-			/** @type {{ dependencies: string[] }} */
+			/** @type {{ id?: string, name?: string, version?: string, minVersionCode?: number, dependencies?: string[] }} */
 			const pluginJson = JSON.parse(
 				await zip.files["plugin.json"].async("text"),
 			);
+
+			if (
+				!pluginJson ||
+				typeof pluginJson !== "object" ||
+				typeof pluginJson.id !== "string" ||
+				!/^[a-z0-9][a-z0-9._-]{1,98}[a-z0-9]$/i.test(pluginJson.id.trim())
+			) {
+				throw new Error(strings["invalid plugin"]);
+			}
+
+			if (
+				installOptions?.expectedId &&
+				pluginJson.id.trim().toLowerCase() !==
+					String(installOptions.expectedId).trim().toLowerCase()
+			) {
+				throw new Error(
+					`Plugin package ID mismatch: expected "${installOptions.expectedId}" but archive contains "${pluginJson.id}".`,
+				);
+			}
+
+			if (
+				installOptions?.expectedVersion &&
+				pluginJson.version &&
+				String(pluginJson.version).trim() !==
+					String(installOptions.expectedVersion).trim()
+			) {
+				throw new Error(
+					`Plugin version mismatch: expected v${installOptions.expectedVersion} but archive contains v${pluginJson.version}.`,
+				);
+			}
+
+			if (
+				typeof pluginJson.minVersionCode === "number" &&
+				typeof BuildInfo?.versionCode === "number" &&
+				pluginJson.minVersionCode > BuildInfo.versionCode
+			) {
+				throw new Error(
+					`Plugin "${pluginJson.name || pluginJson.id}" requires SS Coding build ${pluginJson.minVersionCode} or higher (current: ${BuildInfo.versionCode}).`,
+				);
+			}
 
 			/** patch main in manifest */
 			if (!zip.files[pluginJson.main]) {
@@ -138,9 +207,9 @@ export default async function installPlugin(
 
 				let titleText;
 				if (manifests.length > 1) {
-					titleText = "Acode wants to install the following dependencies:";
+					titleText = "SS Coding wants to install the following dependencies:";
 				} else {
-					titleText = "Acode wants to install the following dependency:";
+					titleText = "SS Coding wants to install the following dependency:";
 				}
 
 				const shouldInstall = await confirm(
@@ -165,6 +234,8 @@ export default async function installPlugin(
 				pluginJson.source = pluginUrl;
 				id = pluginJson.id;
 				pluginDir = Url.join(PLUGIN_DIR, id);
+			} else if (!pluginJson.source) {
+				pluginJson.source = pluginUrl;
 			}
 
 			state = await InstallState.new(id);
@@ -527,6 +598,41 @@ async function deleteRedundantFiles(pluginDir, state) {
 	for (const file of files) {
 		if (!state.exists(file.replace(`${pluginDir}/`, ""))) {
 			fsOperation(file).delete();
+		}
+	}
+}
+
+async function verifyArchiveBuffer(buffer, expectedSha256) {
+	const bytes =
+		buffer instanceof ArrayBuffer ||
+		buffer?.constructor?.name === "ArrayBuffer" ||
+		Object.prototype.toString.call(buffer) === "[object ArrayBuffer]"
+			? new Uint8Array(buffer)
+			: ArrayBuffer.isView(buffer)
+				? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+				: null;
+
+	if (!bytes || bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+		throw new Error("Invalid or corrupted plugin ZIP package.");
+	}
+
+	const subtle =
+		(typeof window !== "undefined" ? window.crypto?.subtle : null) ||
+		(typeof crypto !== "undefined" ? crypto.subtle : null);
+	if (
+		expectedSha256 &&
+		typeof expectedSha256 === "string" &&
+		/^[a-f0-9]{64}$/i.test(expectedSha256) &&
+		subtle?.digest
+	) {
+		const hashBuffer = await subtle.digest("SHA-256", bytes);
+		const actualHex = Array.from(new Uint8Array(hashBuffer))
+			.map((b) => b.toString(16).padStart(2, "0"))
+			.join("");
+		if (actualHex.toLowerCase() !== expectedSha256.toLowerCase()) {
+			throw new Error(
+				"Plugin package checksum verification failed. Installation aborted.",
+			);
 		}
 	}
 }

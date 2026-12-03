@@ -345,6 +345,7 @@ async function Buttons(props) {
 		update,
 		install,
 		uninstall,
+		openPlugin,
 		purchased,
 		price,
 		buy,
@@ -358,7 +359,7 @@ async function Buttons(props) {
 		return (
 			<div className="error">
 				<span className="icon info"></span>
-				<a href={config.PLAY_STORE_URL} className="text">
+				<a href={`${config.BASE_URL}/download`} className="text">
 					{strings["plugin min version"]
 						.replace("{name}", name)
 						.replace("{v-code}", minVersionCode)}
@@ -370,6 +371,16 @@ async function Buttons(props) {
 	if (installed && update) {
 		return (
 			<>
+				{openPlugin && (
+					<button
+						data-type="open"
+						onclick={openPlugin}
+						className="btn btn-install"
+					>
+						<i className="icon open_in_new"></i>
+						{strings.open || "Open"}
+					</button>
+				)}
 				<button
 					data-type="uninstall"
 					onclick={uninstall}
@@ -388,14 +399,26 @@ async function Buttons(props) {
 
 	if (installed) {
 		return (
-			<button
-				data-type="uninstall"
-				className="btn btn-uninstall"
-				onclick={uninstall}
-			>
-				<i className="icon delete_outline"></i>
-				{strings.uninstall}
-			</button>
+			<>
+				{openPlugin && (
+					<button
+						data-type="open"
+						onclick={openPlugin}
+						className="btn btn-install"
+					>
+						<i className="icon open_in_new"></i>
+						{strings.open || "Open"}
+					</button>
+				)}
+				<button
+					data-type="uninstall"
+					className="btn btn-uninstall"
+					onclick={uninstall}
+				>
+					<i className="icon delete_outline"></i>
+					{strings.uninstall}
+				</button>
+			</>
 		);
 	}
 

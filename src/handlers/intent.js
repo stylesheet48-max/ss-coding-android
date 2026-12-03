@@ -28,9 +28,24 @@ export default async function HandleIntent(intent = {}) {
 			intent.fileUri ||
 			intent.data ||
 			intent.extras?.["android.intent.extra.STREAM"];
-		if (typeof url === "string" && url.startsWith("acode://")) {
-			const path = url.replace("acode://", "");
-			const [module, action, value] = path.split("/");
+		const schemeMatch =
+			typeof url === "string"
+				? url.match(/^(?:sscoding|acode):\/\/(.+)$/)
+				: null;
+		const appLinkMatch =
+			!schemeMatch && typeof url === "string" ? parseStoreAppLink(url) : null;
+		if (schemeMatch || appLinkMatch) {
+			let module;
+			let action;
+			let value;
+			let params;
+			if (schemeMatch) {
+				const [rawPath, queryString = ""] = schemeMatch[1].split("?");
+				[module, action, value] = rawPath.split("/");
+				params = parseQueryParams(queryString);
+			} else {
+				({ module, action, value, params } = appLinkMatch);
+			}
 
 			if (module === "auth" && action === "callback") {
 				return;
@@ -46,15 +61,33 @@ export default async function HandleIntent(intent = {}) {
 
 			if (defaultPrevented) return;
 
-			if (module === "plugin" && action === "install") {
-				const { default: Plugin } = await import("pages/plugin");
+			if (module === "plugins" || module === "store") {
+				const { default: Plugins } = await import("pages/plugins");
+				Plugins();
+				return;
+			}
 
-				if (!value || !/^([a-z0-9\.]+)$/.test(value)) {
+			if (
+				module === "plugin" &&
+				(action === "install" || action === "open" || action === "update")
+			) {
+				const { default: Plugin } = await import("pages/plugin");
+				const pluginId = (params.id || value || "").trim();
+
+				if (
+					!pluginId ||
+					!/^[a-z0-9][a-z0-9._-]{1,98}[a-z0-9]$/i.test(pluginId)
+				) {
 					return;
 				}
 
-				const installed = await fsOperation(PLUGIN_DIR, value).exists();
-				Plugin({ id: value, installed, install: action === "install" });
+				const metaUrl = sanitizeHttpDeepLinkUrl(params.meta);
+				const sourceUrl = sanitizeHttpDeepLinkUrl(params.source);
+				const remoteOptions =
+					action === "install"
+						? { metaUrl, sourceUrl }
+						: { metaUrl, sourceUrl, mode: action };
+				Plugin(pluginId, undefined, undefined, false, remoteOptions);
 			}
 
 			if (module === "pro") {
@@ -215,5 +248,78 @@ class IntentEvent {
 
 	get propagationStopped() {
 		return this.#propagationStopped;
+	}
+}
+
+function parseQueryParams(queryString) {
+	const out = Object.create(null);
+	if (!queryString) return out;
+	for (const part of queryString.split("&")) {
+		if (!part) continue;
+		const eq = part.indexOf("=");
+		const rawKey = eq === -1 ? part : part.slice(0, eq);
+		const rawVal = eq === -1 ? "" : part.slice(eq + 1);
+		try {
+			const key = decodeURIComponent(rawKey.replace(/\+/g, " "));
+			const val = decodeURIComponent(rawVal.replace(/\+/g, " "));
+			if (key && key !== "__proto__" && key !== "constructor") {
+				out[key] = val;
+			}
+		} catch {}
+	}
+	return out;
+}
+
+function sanitizeHttpDeepLinkUrl(rawUrl) {
+	if (!rawUrl || typeof rawUrl !== "string") return null;
+	const trimmed = rawUrl.trim();
+	if (!/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+		return null;
+	}
+	if (typeof URL === "function") {
+		try {
+			const parsed = new URL(trimmed);
+			if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+				return null;
+			}
+			return parsed.toString();
+		} catch {
+			return null;
+		}
+	}
+	return trimmed;
+}
+
+function parseStoreAppLink(rawUrl) {
+	if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+	try {
+		const parsed = new URL(rawUrl.trim());
+		const storeHost = config?.BASE_URL ? new URL(config.BASE_URL).host : null;
+		const allowedHosts = new Set([
+			...(storeHost ? [storeHost] : []),
+			"sscoding.app",
+			"www.sscoding.app",
+			"mahesh356.us.cc",
+			"www.mahesh356.us.cc",
+		]);
+		if (!allowedHosts.has(parsed.host)) return null;
+		const segments = parsed.pathname.split("/").filter(Boolean);
+		if (segments[0] === "plugins" && segments.length === 1) {
+			return { module: "plugins", action: "browse", value: "", params: {} };
+		}
+		if (segments[0] === "plugin" && segments[1]) {
+			const id = decodeURIComponent(segments[1]);
+			const action = ["install", "open", "update"].includes(segments[2])
+				? segments[2]
+				: "install";
+			const params = Object.create(null);
+			for (const [k, v] of parsed.searchParams.entries()) {
+				if (k !== "__proto__" && k !== "constructor") params[k] = v;
+			}
+			return { module: "plugin", action, value: id, params };
+		}
+		return null;
+	} catch {
+		return null;
 	}
 }

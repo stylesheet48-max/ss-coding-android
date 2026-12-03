@@ -2729,7 +2729,11 @@ public class System extends CordovaPlugin {
 
   private boolean isReservedAuthIntent(Intent intent) {
     Uri data = intent != null ? intent.getData() : null;
-    if (data == null || !"sscoding".equals(data.getScheme())) {
+    if (data == null) {
+      return false;
+    }
+    String scheme = data.getScheme();
+    if (!"sscoding".equals(scheme) && !"acode".equals(scheme)) {
       return false;
     }
     String host = data.getHost();

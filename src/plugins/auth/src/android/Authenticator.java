@@ -2,6 +2,8 @@ package com.foxdebug.acode.rk.auth;
 
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.webkit.CookieManager;
 import android.webkit.WebView;
@@ -22,7 +24,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public class Authenticator extends CordovaPlugin {
-    private static final String TAG = "AcodeAuth";
+    private static final String TAG = "SSCodingAuth";
     private static final String PREFS_FILENAME = "acode_auth_secure";
     private static final String KEY_TOKEN = "auth_token";
     private static final String PRO_PURCHASED = "pro_purchased";
@@ -30,11 +32,10 @@ public class Authenticator extends CordovaPlugin {
     private static final String KEY_PENDING_STATE = "pending_login_state";
     private static final String KEY_PENDING_VERIFIER = "pending_login_verifier";
     private static final String KEY_PENDING_BASE_URL = "pending_login_base_url";
+    private static final String KEY_ACTIVE_BASE_URL = "active_login_base_url";
+    private static final String DEFAULT_BASE_URL = "https://mahesh356.us.cc";
     private static final int AUTH_CONNECT_TIMEOUT_MS = 15_000;
     private static final int AUTH_READ_TIMEOUT_MS = 30_000;
-    private static final String[] API_ORIGINS = {
-        "https://acode.app"
-    };
     private static final String[] LEGACY_ORIGINS = {
         "https://acode.app",
         "https://dev.acode.app"
@@ -42,6 +43,9 @@ public class Authenticator extends CordovaPlugin {
     private EncryptedPreferenceManager prefManager;
     private final Object loginCallbackLock = new Object();
     private volatile CallbackContext loginCallback;
+    private volatile boolean exchangingCode = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingResumeCancelRunnable;
 
     @Override
     protected void pluginInitialize() {
@@ -58,8 +62,9 @@ public class Authenticator extends CordovaPlugin {
         }
 
         String token = prefManager.getString(KEY_TOKEN, "");
+        String activeBaseUrl = prefManager.getString(KEY_ACTIVE_BASE_URL, DEFAULT_BASE_URL);
         if (!token.isEmpty()) {
-            setTokenCookie(token);
+            setTokenCookie(activeBaseUrl, token);
         }
 
         handleAuthCallback(cordova.getActivity().getIntent());
@@ -71,15 +76,23 @@ public class Authenticator extends CordovaPlugin {
 
         switch (action) {
             case "logout":
+                String activeBaseUrl = prefManager.getString(KEY_ACTIVE_BASE_URL, DEFAULT_BASE_URL);
                 prefManager.remove(KEY_TOKEN);
-                cordova.getActivity().runOnUiThread(() -> clearTokenCookie());
+                prefManager.remove(KEY_ACTIVE_BASE_URL);
+                cordova.getActivity().runOnUiThread(() -> clearTokenCookie(activeBaseUrl));
                 if (callbackContext != null) callbackContext.success();
+                return true;
+            case "getToken":
+                String storedToken = prefManager.getString(KEY_TOKEN, "");
+                if (callbackContext != null) callbackContext.success(storedToken);
                 return true;
             case "saveToken":
                 String token = args.getString(0);
+                String origin = args.optString(1, prefManager.getString(KEY_ACTIVE_BASE_URL, DEFAULT_BASE_URL));
                 Log.d(TAG, "Saving new token...");
                 prefManager.setString(KEY_TOKEN, token);
-                cordova.getActivity().runOnUiThread(() -> setTokenCookie(token));
+                prefManager.setString(KEY_ACTIVE_BASE_URL, origin);
+                cordova.getActivity().runOnUiThread(() -> setTokenCookie(origin, token));
                 callbackContext.success();
                 return true;
             case "login":
@@ -99,9 +112,25 @@ public class Authenticator extends CordovaPlugin {
         }
     }
 
+    @Override
+    public void onResume(boolean multitasking) {
+        super.onResume(multitasking);
+        if (loginCallback == null || exchangingCode) {
+            return;
+        }
+        cancelPendingResumeCheck();
+        pendingResumeCancelRunnable = () -> {
+            if (loginCallback != null && !exchangingCode) {
+                failLogin("Login cancelled");
+            }
+        };
+        mainHandler.postDelayed(pendingResumeCancelRunnable, 1200L);
+    }
+
     private void startLogin(JSONObject options, CallbackContext callbackContext) {
-        String baseUrl = options.optString("baseUrl", "https://acode.app");
+        String baseUrl = options.optString("baseUrl", DEFAULT_BASE_URL).replaceAll("/+$", "");
         int appVersionCode = options.optInt("appVersionCode", 0);
+        String androidPackage = options.optString("androidPackage", cordova.getContext().getPackageName());
         String state = randomHex(24);
         String verifier = randomHex(32);
         String challenge = sha256Hex(verifier);
@@ -116,6 +145,7 @@ public class Authenticator extends CordovaPlugin {
             .appendEncodedPath("login")
             .appendQueryParameter("redirect", "app")
             .appendQueryParameter("authFlow", "app-code")
+            .appendQueryParameter("androidPackage", androidPackage)
             .appendQueryParameter("state", state)
             .appendQueryParameter("challenge", challenge)
             .appendQueryParameter("appVersionCode", String.valueOf(appVersionCode))
@@ -146,36 +176,50 @@ public class Authenticator extends CordovaPlugin {
 
     private boolean handleAuthCallback(Intent intent) {
         Uri data = intent != null ? intent.getData() : null;
-        if (data == null || !"acode".equals(data.getScheme()) || !"auth".equals(data.getHost()) || !"/callback".equals(data.getPath())) {
+        String scheme = data != null ? data.getScheme() : null;
+        if (data == null || (!"sscoding".equals(scheme) && !"acode".equals(scheme)) || !"auth".equals(data.getHost()) || !"/callback".equals(data.getPath())) {
             return false;
+        }
+
+        cancelPendingResumeCheck();
+
+        String oauthError = data.getQueryParameter("error");
+        if (oauthError != null && !oauthError.isEmpty()) {
+            String desc = data.getQueryParameter("error_description");
+            failLogin((desc != null && !desc.isEmpty()) ? desc : oauthError);
+            return true;
         }
 
         String code = data.getQueryParameter("code");
         String state = data.getQueryParameter("state");
         String expectedState = prefManager.getString(KEY_PENDING_STATE, "");
         String verifier = prefManager.getString(KEY_PENDING_VERIFIER, "");
-        String baseUrl = prefManager.getString(KEY_PENDING_BASE_URL, "https://acode.app");
+        String baseUrl = prefManager.getString(KEY_PENDING_BASE_URL, DEFAULT_BASE_URL);
 
         if (code == null || state == null || expectedState.isEmpty() || verifier.isEmpty() || !expectedState.equals(state)) {
             failLogin("Invalid login callback");
             return true;
         }
 
+        exchangingCode = true;
         cordova.getThreadPool().execute(() -> {
             try {
                 String token = exchangeCode(baseUrl, code, state, verifier);
                 prefManager.setString(KEY_TOKEN, token);
+                prefManager.setString(KEY_ACTIVE_BASE_URL, baseUrl);
                 prefManager.remove(KEY_PENDING_STATE);
                 prefManager.remove(KEY_PENDING_VERIFIER);
                 prefManager.remove(KEY_PENDING_BASE_URL);
-                cordova.getActivity().runOnUiThread(() -> setTokenCookie(token));
+                cordova.getActivity().runOnUiThread(() -> setTokenCookie(baseUrl, token));
                 CallbackContext callback = takeLoginCallback();
                 if (callback != null) {
-                    callback.success();
+                    callback.success(token);
                 }
             } catch (Exception error) {
                 Log.e(TAG, "Failed to exchange app auth code", error);
                 failLogin("Unable to complete login");
+            } finally {
+                exchangingCode = false;
             }
         });
 
@@ -183,7 +227,7 @@ public class Authenticator extends CordovaPlugin {
     }
 
     private String exchangeCode(String baseUrl, String code, String state, String verifier) throws Exception {
-        URL url = new URL(baseUrl + "/api/user/app-token/exchange");
+        URL url = new URL(baseUrl.replaceAll("/+$", "") + "/api/v1/user/app-token/exchange");
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         try {
             connection.setConnectTimeout(AUTH_CONNECT_TIMEOUT_MS);
@@ -233,7 +277,16 @@ public class Authenticator extends CordovaPlugin {
         return builder.toString();
     }
 
+    private void cancelPendingResumeCheck() {
+        if (pendingResumeCancelRunnable != null) {
+            mainHandler.removeCallbacks(pendingResumeCancelRunnable);
+            pendingResumeCancelRunnable = null;
+        }
+    }
+
     private void failLogin(String message) {
+        cancelPendingResumeCheck();
+        exchangingCode = false;
         prefManager.remove(KEY_PENDING_STATE);
         prefManager.remove(KEY_PENDING_VERIFIER);
         prefManager.remove(KEY_PENDING_BASE_URL);
@@ -285,19 +338,41 @@ public class Authenticator extends CordovaPlugin {
         }
     }
 
-    private void setTokenCookie(String token) {
+    private void setTokenCookie(String origin, String token) {
+        String safeOrigin = (origin == null || origin.isEmpty()) ? DEFAULT_BASE_URL : origin;
+        Uri parsed = Uri.parse(safeOrigin);
+        String host = parsed.getHost();
+        boolean isHttps = "https".equalsIgnoreCase(parsed.getScheme());
         CookieManager cm = CookieManager.getInstance();
-        for (String origin : API_ORIGINS) {
-            cm.setCookie(origin, "token=" + token + "; Domain=.acode.app; Path=/; Secure; HttpOnly; SameSite=None");
+        StringBuilder cookie = new StringBuilder("token=").append(token).append("; Path=/; HttpOnly");
+        if (host != null && !host.isEmpty()) {
+            cookie.append("; Domain=").append(host);
         }
+        if (isHttps) {
+            cookie.append("; Secure; SameSite=None");
+        } else {
+            cookie.append("; SameSite=Lax");
+        }
+        cm.setCookie(safeOrigin, cookie.toString());
         cm.flush();
     }
 
-    private void clearTokenCookie() {
+    private void clearTokenCookie(String origin) {
+        String safeOrigin = (origin == null || origin.isEmpty()) ? DEFAULT_BASE_URL : origin;
+        Uri parsed = Uri.parse(safeOrigin);
+        String host = parsed.getHost();
+        boolean isHttps = "https".equalsIgnoreCase(parsed.getScheme());
         CookieManager cm = CookieManager.getInstance();
-        for (String origin : API_ORIGINS) {
-            cm.setCookie(origin, "token=; Domain=.acode.app; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None");
+        StringBuilder cookie = new StringBuilder("token=; Path=/; Max-Age=0; HttpOnly");
+        if (host != null && !host.isEmpty()) {
+            cookie.append("; Domain=").append(host);
         }
+        if (isHttps) {
+            cookie.append("; Secure; SameSite=None");
+        } else {
+            cookie.append("; SameSite=Lax");
+        }
+        cm.setCookie(safeOrigin, cookie.toString());
         cm.flush();
     }
 

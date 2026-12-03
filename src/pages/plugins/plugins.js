@@ -10,6 +10,7 @@ import prompt from "dialogs/prompt";
 import actionStack from "lib/actionStack";
 import auth from "lib/auth";
 import config from "lib/config";
+import customTab from "lib/customTab";
 import installPlugin from "lib/installPlugin";
 import loadPlugin from "lib/loadPlugin";
 import settings from "lib/settings";
@@ -26,6 +27,18 @@ import Item from "./item";
 export default function PluginsInclude(updates) {
 	const $page = Page(strings["plugins"]);
 	const $search = <span className="icon search" data-action="search"></span>;
+	const $store = (
+		<span
+			className="icon public"
+			data-action="open-store"
+			title="Open Plugin Store"
+			onclick={() => {
+				customTab(config.STORE_URL).catch(() => {
+					system.openInBrowser(config.STORE_URL);
+				});
+			}}
+		></span>
+	);
 	const $add = <span className="icon add" data-action="add-source"></span>;
 	const $filter = <span className="icon tune" data-action="filter"></span>;
 	const List = () => (
@@ -224,7 +237,7 @@ export default function PluginsInclude(updates) {
 			{$list.installed}
 		</TabView>
 	);
-	$page.header.append($search, $filter, $add);
+	$page.header.append($search, $filter, $store, $add);
 
 	actionStack.push({
 		id: "plugins",
@@ -288,8 +301,8 @@ export default function PluginsInclude(updates) {
 	});
 
 	function handleClick(event) {
-		const $target = event.target;
-		const { action } = $target.dataset;
+		const $target = event.target?.closest?.("[data-action]") || event.target;
+		const { action } = $target?.dataset || {};
 		if (action === "search") {
 			if (currSection === "all") {
 				isSearching = true;
@@ -368,13 +381,31 @@ export default function PluginsInclude(updates) {
 		if (!query) return [];
 		try {
 			const response = await fetch(
-				withSupportedEditor(`${config.API_BASE}/plugins?name=${query}`),
+				withSupportedEditor(
+					`${config.API_BASE}/plugins?name=${encodeURIComponent(query)}`,
+				),
 			);
-			const plugins = await response.json();
-			// Map the plugins to Item elements and return
-			return plugins.map((plugin) => <Item {...plugin} />);
+			if (!response.ok) {
+				throw new Error(`Store API returned HTTP ${response.status}`);
+			}
+			const results = await response.json();
+			if (!Array.isArray(results)) {
+				return [];
+			}
+			const installedIds = new Set(plugins.installed.map((p) => p.id));
+			return results.map((plugin) => (
+				<Item
+					{...plugin}
+					installed={installedIds.has(plugin.id)}
+					hasUpdate={Boolean(updates?.includes(plugin.id))}
+					updates={updates}
+				/>
+			));
 		} catch (error) {
-			$list.all.setAttribute("empty-msg", strings["error"]);
+			$list.all.setAttribute(
+				"empty-msg",
+				"Plugin Store unavailable. Check connection and try again.",
+			);
 			window.log("error", "Failed to search remotely:");
 			window.log("error", error);
 			return [];
@@ -608,7 +639,13 @@ export default function PluginsInclude(updates) {
 					`${config.API_BASE}/plugins?page=${currentPage}&limit=${LIMIT}`,
 				),
 			);
+			if (!response.ok) {
+				throw new Error(`Store API returned HTTP ${response.status}`);
+			}
 			const newPlugins = await response.json();
+			if (!Array.isArray(newPlugins)) {
+				throw new Error("Invalid plugin catalog response");
+			}
 
 			if (newPlugins.length < LIMIT) {
 				hasMore = false;
@@ -640,6 +677,11 @@ export default function PluginsInclude(updates) {
 			$list.all.setAttribute("empty-msg", strings["no plugins found"]);
 		} catch (error) {
 			window.log("error", error);
+			$list.all.setAttribute(
+				"empty-msg",
+				"Plugin Store unavailable. Check connection and try again.",
+			);
+			hasMore = false;
 		} finally {
 			isLoading = false;
 		}
@@ -659,6 +701,7 @@ export default function PluginsInclude(updates) {
 				const iconUrl = getLocalRes(id, plugin.icon);
 				plugin.icon = await helpers.toInternalUri(iconUrl);
 				plugin.installed = true;
+				plugin.hasUpdate = Boolean(updates?.includes(id));
 				plugin.enabled = disabledMap[id] !== true; // default to true
 				plugin.onToggleEnabled = onToggleEnabled;
 				plugins.installed.push(plugin);
@@ -672,10 +715,10 @@ export default function PluginsInclude(updates) {
 	async function getOwned() {
 		$list.owned.setAttribute("empty-msg", strings["loading..."]);
 
+		const disabledMap = settings.value.pluginsDisabled || {};
 		let iapPurchases = [];
 		if (helpers.isIapAvailable()) {
 			iapPurchases = await helpers.promisify(iap.getPurchases);
-			const disabledMap = settings.value.pluginsDisabled || {};
 
 			iapPurchases.forEach(async ({ productIds }) => {
 				const [sku] = productIds;
@@ -725,13 +768,19 @@ export default function PluginsInclude(updates) {
 	}
 
 	function onInstall(plugin) {
-		if (updates) return;
-
 		if (!plugin || !plugin.id) {
 			console.error("Invalid plugin object passed to onInstall");
 			return;
 		}
 		plugin.installed = true;
+		plugin.hasUpdate = false;
+
+		if (updates) {
+			plugins.updates = plugins.updates.filter((p) => p.id !== plugin.id);
+			const existingUpdateItem = $list.updates?.get(`[data-id="${plugin.id}"]`);
+			existingUpdateItem?.remove();
+			return;
+		}
 
 		const existingIndex = plugins.installed.findIndex(
 			(p) => p.id === plugin.id,
@@ -746,11 +795,22 @@ export default function PluginsInclude(updates) {
 		const allPluginIndex = plugins.all.findIndex((p) => p.id === plugin.id);
 		if (allPluginIndex !== -1) {
 			plugins.all[allPluginIndex] = plugin;
+			const allItem = $list.all.get(`[data-id="${plugin.id}"]`);
+			allItem?.replaceWith(<Item {...plugin} updates={updates} />);
+		}
+
+		const ownedPluginIndex = plugins.owned.findIndex((p) => p.id === plugin.id);
+		if (ownedPluginIndex !== -1) {
+			plugins.owned[ownedPluginIndex] = plugin;
+			const ownedItem = $list.owned.get(`[data-id="${plugin.id}"]`);
+			ownedItem?.replaceWith(<Item {...plugin} updates={updates} />);
 		}
 
 		const existingItem = $list.installed.get(`[data-id="${plugin.id}"]`);
 		if (!existingItem) {
 			$list.installed.append(<Item {...plugin} updates={updates} />);
+		} else {
+			existingItem.replaceWith(<Item {...plugin} updates={updates} />);
 		}
 	}
 

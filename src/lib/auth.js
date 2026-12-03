@@ -26,7 +26,7 @@ let loggedInUser = null;
 let cacheTimeout = null;
 
 const CACHE_USER_KEY = "cached-logged-in-user";
-const LOGIN_RESUME_TIMEOUT_MS = 60_000;
+const LOGIN_RESUME_TIMEOUT_MS = 15_000;
 
 const loginEvents = {
 	listeners: new Set(),
@@ -72,16 +72,36 @@ class AuthService {
 	 */
 	#exec(action, args = []) {
 		return new Promise((resolve, reject) => {
+			if (
+				typeof cordova === "undefined" ||
+				typeof cordova.exec !== "function"
+			) {
+				resolve("");
+				return;
+			}
 			cordova.exec(resolve, reject, "Authenticator", action, args);
 		});
 	}
 
+	async #ensureTokenLoaded() {
+		if (window.__sscAuthToken) return window.__sscAuthToken;
+		try {
+			const token = await this.#exec("getToken");
+			if (typeof token === "string" && token.trim()) {
+				window.__sscAuthToken = token.trim();
+				return window.__sscAuthToken;
+			}
+		} catch {}
+		return null;
+	}
+
 	async logout() {
+		await this.#ensureTokenLoaded();
 		try {
 			const res = await fetch(`${config.API_BASE}/login`, {
 				method: "DELETE",
 			});
-			if (!res.ok) {
+			if (!res.ok && res.status !== 400 && res.status !== 401) {
 				throw new Error("Unable to logout.");
 			}
 		} catch (error) {
@@ -89,23 +109,29 @@ class AuthService {
 		}
 
 		loggedInUser = null;
+		window.__sscAuthToken = null;
 		localStorage.removeItem(CACHE_USER_KEY);
+		clearTimeout(cacheTimeout);
 
 		try {
 			await this.#exec("logout");
+			loginEvents.emit(null);
 			return true;
 		} catch (error) {
 			console.error("Failed to logout.", error);
+			loginEvents.emit(null);
 			return false;
 		}
 	}
 
 	/**
 	 * @param {boolean} forceFetch
-	 * @returns {Promise<User>}
+	 * @returns {Promise<User|null>}
 	 */
 	async getLoggedInUser(forceFetch = false) {
 		if (loggedInUser && !forceFetch) return loggedInUser;
+
+		await this.#ensureTokenLoaded();
 
 		try {
 			const res = await fetch(`${config.API_BASE}/login`);
@@ -119,7 +145,10 @@ class AuthService {
 			}
 
 			if (res.status === 401) {
+				loggedInUser = null;
+				window.__sscAuthToken = null;
 				localStorage.removeItem(CACHE_USER_KEY);
+				loginEvents.emit(null);
 				return null;
 			}
 
@@ -135,6 +164,36 @@ class AuthService {
 		}
 	}
 
+	getCachedUser() {
+		if (loggedInUser) return loggedInUser;
+		try {
+			const raw = localStorage.getItem(CACHE_USER_KEY);
+			return raw ? JSON.parse(raw) : null;
+		} catch {
+			return null;
+		}
+	}
+
+	async syncAccount() {
+		await this.#ensureTokenLoaded();
+		const res = await fetch(`${config.API_BASE}/app/sync`);
+		if (res.status === 401) {
+			loggedInUser = null;
+			window.__sscAuthToken = null;
+			localStorage.removeItem(CACHE_USER_KEY);
+			return null;
+		}
+		if (!res.ok) {
+			throw new Error(`Sync failed (HTTP ${res.status})`);
+		}
+		const data = await res.json();
+		if (data?.user) {
+			loggedInUser = data.user;
+			localStorage.setItem(CACHE_USER_KEY, JSON.stringify(loggedInUser));
+		}
+		return data;
+	}
+
 	async login() {
 		return new Promise((resolve, reject) => {
 			const callback = { resolve, reject };
@@ -143,15 +202,20 @@ class AuthService {
 				{
 					baseUrl: config.BASE_URL,
 					appVersionCode: window.BuildInfo?.versionCode || 0,
+					androidPackage:
+						window.BuildInfo?.packageName || "com.stylesheet.sscoding",
 				},
 			])
-				.then(() => {
+				.then((token) => {
+					if (typeof token === "string" && token.trim()) {
+						window.__sscAuthToken = token.trim();
+					}
 					loginEvents.emit();
 				})
 				.catch((err) => {
 					console.error("Native login error", err);
 					this.#loginCallbacks.delete(callback);
-					reject("Failed to login");
+					reject(typeof err === "string" ? err : "Failed to login");
 				});
 		});
 	}

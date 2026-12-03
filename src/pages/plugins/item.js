@@ -29,8 +29,10 @@ export default function Item({
 	installed,
 	enabled,
 	onToggleEnabled,
+	hasUpdate,
 	updates,
 }) {
+	const showUpdateBadge = Boolean(hasUpdate || (Array.isArray(updates) && updates.includes(id)));
 	const authorName = (() => {
 		const displayName =
 			typeof author === "object" ? author.name : author || "Unknown";
@@ -61,6 +63,18 @@ export default function Item({
 								{name}
 							</span>
 							<span className="plugin-version">v{version}</span>
+							{showUpdateBadge && (
+								<span
+									className="plugin-version"
+									style={{
+										background: "rgba(37, 99, 235, 0.14)",
+										color: "#2563eb",
+										fontWeight: "600",
+									}}
+								>
+									Update
+								</span>
+							)}
 						</div>
 						<div className="plugin-meta">
 							<div
