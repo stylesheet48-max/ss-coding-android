@@ -5,6 +5,7 @@ import adRewards from "lib/adRewards";
 import config from "lib/config";
 import fileIcons from "lib/fileIcons";
 import { interstitialAd, requestBannerForPage } from "lib/startAd";
+import { checkStoreHealth } from "lib/storeClient";
 import { isBinaryFile } from "./binaryExtensions";
 import { isPlayStoreInstall } from "./installSource";
 import path from "./Path";
@@ -331,14 +332,19 @@ export default {
 			func(...args, resolve, reject);
 		});
 	},
+	async checkAPIHealth(options = {}) {
+		return checkStoreHealth(options);
+	},
 	async checkAPIStatus() {
-		try {
-			const res = await fetch(Url.join(config.API_BASE, "status"));
-			return res.ok;
-		} catch (error) {
-			window.log("error", error);
-			return false;
+		const health = await checkStoreHealth();
+		if (health.ok) return true;
+		if (health.code === "NOT_FOUND") {
+			try {
+				const legacy = await fetch(Url.join(config.API_BASE, "status"));
+				return legacy.ok;
+			} catch {}
 		}
+		return false;
 	},
 	fixFilename(name) {
 		if (!name) return name;

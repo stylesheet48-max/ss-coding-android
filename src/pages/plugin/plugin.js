@@ -18,6 +18,7 @@ import InstallState from "lib/installState";
 import loadPlugin from "lib/loadPlugin";
 import settings from "lib/settings";
 import { interstitialAd } from "lib/startAd";
+import { classifyStoreError, fetchWithTimeout } from "lib/storeClient";
 import markdownIt from "markdown-it";
 import anchor from "markdown-it-anchor";
 import markdownItFootnote from "markdown-it-footnote";
@@ -178,18 +179,20 @@ export default async function PluginInclude(
 					let remotePlugin = null;
 					const trustedInfoUrl = `${config.API_BASE}/app/install-info/${encodeURIComponent(id)}`;
 					try {
-						const infoRes = await fetch(trustedInfoUrl);
+						const infoRes = await fetchWithTimeout(trustedInfoUrl, {
+							timeoutMs: 12_000,
+						});
 						if (infoRes.ok) {
 							const payload = await infoRes.json().catch(() => null);
 							remotePlugin = payload?.plugin || payload;
 						} else if (infoRes.status === 404) {
 							remoteError =
 								"Plugin not found or not published in SS Coding Store.";
-						} else if (infoRes.status >= 500) {
-							remoteError = `Plugin Store API unavailable (HTTP ${infoRes.status}).`;
+						} else {
+							remoteError = classifyStoreError(infoRes.status).message;
 						}
-					} catch {
-						remoteError = "Unable to connect to SS Coding Plugin Store.";
+					} catch (err) {
+						remoteError = classifyStoreError(err).message;
 					}
 
 					if (!remotePlugin && !remoteError) {
@@ -197,14 +200,16 @@ export default async function PluginInclude(
 							deepLinkMetaUrl ||
 							`${config.API_BASE}/plugin/${encodeURIComponent(id)}`;
 						try {
-							const res = await fetch(fallbackUrl);
+							const res = await fetchWithTimeout(fallbackUrl, {
+								timeoutMs: 12_000,
+							});
 							if (res.ok) {
 								remotePlugin = await res.json().catch(() => null);
-							} else if (res.status === 404) {
-								remoteError = "Plugin not found in SS Coding Store.";
+							} else {
+								remoteError = classifyStoreError(res.status).message;
 							}
-						} catch {
-							remoteError = "Unable to connect to SS Coding Plugin Store.";
+						} catch (err) {
+							remoteError = classifyStoreError(err).message;
 						}
 					}
 

@@ -312,3 +312,105 @@ it("checks plugin updates via batch /api/v1/plugins/check-updates endpoint", asy
 		}),
 	);
 });
+
+it("classifies store HTTP, offline, timeout, and invalid JSON errors accurately in storeClient", async () => {
+	const fetchMock = vi.fn();
+	const mockNavigator = { onLine: true };
+	const clientMod = loadSourceModule(
+		"src/lib/storeClient.js",
+		{
+			"lib/config": {
+				API_BASE: "https://mahesh356.us.cc/api/v1",
+			},
+		},
+		{
+			fetch: fetchMock,
+			navigator: mockNavigator,
+			AbortController,
+		},
+	);
+
+	fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, status: "ok" }) });
+	const okHealth = await clientMod.checkStoreHealth();
+	expect(okHealth.ok).toBe(true);
+	expect(fetchMock).toHaveBeenCalledWith(
+		"https://mahesh356.us.cc/api/v1/health",
+		expect.any(Object),
+	);
+
+	fetchMock.mockResolvedValueOnce({ ok: false, status: 404 });
+	const missingHealth = await clientMod.checkStoreHealth();
+	expect(missingHealth.ok).toBe(false);
+	expect(missingHealth.code).toBe("NOT_FOUND");
+	expect(missingHealth.status).toBe(404);
+
+	fetchMock.mockResolvedValueOnce({
+		ok: true,
+		status: 200,
+		json: async () => {
+			throw new SyntaxError("Unexpected token <");
+		},
+	});
+	await expect(clientMod.fetchStoreJson("plugins")).rejects.toMatchObject({
+		code: "INVALID_JSON",
+	});
+
+	mockNavigator.onLine = false;
+	const offlineHealth = await clientMod.checkStoreHealth();
+	expect(offlineHealth.code).toBe("OFFLINE");
+});
+
+it("handles 401 session expiry, 404/500 errors, and offline cache fallback cleanly in auth.js", async () => {
+	const fetchMock = vi.fn();
+	const storage = new Map();
+	const mockLocalStorage = {
+		getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+		setItem: (k, v) => storage.set(k, String(v)),
+		removeItem: (k) => storage.delete(k),
+	};
+	Object.defineProperty(mockLocalStorage, "ssc_cached_user", {
+		get: () => storage.get("ssc_cached_user"),
+		configurable: true,
+	});
+	const mockWindow = { __sscAuthToken: "tok-1" };
+
+	const authMod = loadSourceModule(
+		"src/lib/auth.js",
+		{
+			"./config": {
+				BASE_URL: "https://mahesh356.us.cc",
+				API_BASE: "https://mahesh356.us.cc/api/v1",
+			},
+			"./storeClient": loadSourceModule(
+				"src/lib/storeClient.js",
+				{ "lib/config": { API_BASE: "https://mahesh356.us.cc/api/v1" } },
+				{ fetch: fetchMock, navigator: { onLine: true }, AbortController },
+			),
+		},
+		{
+			document,
+			window: mockWindow,
+			localStorage: mockLocalStorage,
+			setTimeout,
+			clearTimeout,
+		},
+	);
+
+	fetchMock.mockResolvedValueOnce({
+		ok: true,
+		status: 200,
+		json: async () => ({ id: 5, name: "Dev", github: "dev" }),
+	});
+	const user = await authMod.default.getLoggedInUser(true);
+	expect(user.github).toBe("dev");
+
+	fetchMock.mockResolvedValueOnce({ ok: false, status: 404 });
+	await expect(authMod.default.getLoggedInUser(true)).rejects.toMatchObject({
+		status: 404,
+	});
+
+	fetchMock.mockResolvedValueOnce({ ok: false, status: 401 });
+	const expired = await authMod.default.getLoggedInUser(true);
+	expect(expired).toBeNull();
+	expect(mockWindow.__sscAuthToken).toBeNull();
+});

@@ -32,7 +32,7 @@ jobs:
         run: npm run typecheck
 
       - name: Biome check on SS Coding modules
-        run: npx @biomejs/biome check src/ui src/pages/welcome/welcome.js src/pages/about/about.js src/pages/plugin/plugin.js src/pages/plugins/plugins.js src/components/sidebar/index.js src/dialogs/loader.js src/lib/settings.js src/lib/config.js src/lib/commands.js src/lib/auth.js src/lib/polyfill.js src/lib/checkPluginsUpdate.js src/handlers/intent.js src/theme/builder.js src/theme/preInstalled.js
+        run: npx @biomejs/biome check src/ui src/pages/welcome/welcome.js src/pages/about/about.js src/pages/plugin/plugin.js src/pages/plugins/plugins.js src/components/sidebar/index.js src/sidebarApps/extensions/index.js src/dialogs/loader.js src/lib/settings.js src/lib/config.js src/lib/commands.js src/lib/auth.js src/lib/polyfill.js src/lib/checkPluginsUpdate.js src/lib/storeClient.js src/utils/helpers.js src/handlers/intent.js src/theme/builder.js src/theme/preInstalled.js
 
       - name: Run integration unit tests
         run: npx vitest run tests/unit/storeIntegration.test.js tests/unit/pluginDeepLink.test.js tests/unit/fileIntents.test.js tests/unit/appIconSetting.test.js --maxWorkers=2 --testTimeout=30000

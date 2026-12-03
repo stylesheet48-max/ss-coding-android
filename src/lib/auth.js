@@ -1,4 +1,9 @@
 import config from "./config";
+import {
+	classifyStoreError,
+	fetchWithTimeout,
+	StoreApiError,
+} from "./storeClient";
 
 /**
  * @typedef {object} User
@@ -98,8 +103,9 @@ class AuthService {
 	async logout() {
 		await this.#ensureTokenLoaded();
 		try {
-			const res = await fetch(`${config.API_BASE}/login`, {
+			const res = await fetchWithTimeout(`${config.API_BASE}/login`, {
 				method: "DELETE",
+				timeoutMs: 10_000,
 			});
 			if (!res.ok && res.status !== 400 && res.status !== 401) {
 				throw new Error("Unable to logout.");
@@ -134,7 +140,9 @@ class AuthService {
 		await this.#ensureTokenLoaded();
 
 		try {
-			const res = await fetch(`${config.API_BASE}/login`);
+			const res = await fetchWithTimeout(`${config.API_BASE}/login`, {
+				timeoutMs: 12_000,
+			});
 
 			if (res.ok) {
 				loggedInUser = await res.json();
@@ -152,15 +160,24 @@ class AuthService {
 				return null;
 			}
 
-			throw new Error("Unable to fetch user Info");
+			const info = classifyStoreError(res.status);
+			throw new StoreApiError(info.message, info);
 		} catch (error) {
-			if (CACHE_USER_KEY in localStorage) {
+			const info = classifyStoreError(error);
+			if (
+				(info.code === "OFFLINE" ||
+					info.code === "TIMEOUT" ||
+					info.code === "NETWORK") &&
+				CACHE_USER_KEY in localStorage
+			) {
 				try {
 					return JSON.parse(localStorage.getItem(CACHE_USER_KEY));
 				} catch {}
 			}
-			console.error("Unable to fetch user info:", error);
-			throw error;
+			console.error("Unable to fetch user info:", info.message, error);
+			throw error instanceof StoreApiError
+				? error
+				: new StoreApiError(info.message, info);
 		}
 	}
 
@@ -176,15 +193,19 @@ class AuthService {
 
 	async syncAccount() {
 		await this.#ensureTokenLoaded();
-		const res = await fetch(`${config.API_BASE}/app/sync`);
+		const res = await fetchWithTimeout(`${config.API_BASE}/app/sync`, {
+			timeoutMs: 12_000,
+		});
 		if (res.status === 401) {
 			loggedInUser = null;
 			window.__sscAuthToken = null;
 			localStorage.removeItem(CACHE_USER_KEY);
+			loginEvents.emit(null);
 			return null;
 		}
 		if (!res.ok) {
-			throw new Error(`Sync failed (HTTP ${res.status})`);
+			const info = classifyStoreError(res.status);
+			throw new StoreApiError(info.message, info);
 		}
 		const data = await res.json();
 		if (data?.user) {

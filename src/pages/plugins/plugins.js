@@ -14,6 +14,7 @@ import customTab from "lib/customTab";
 import installPlugin from "lib/installPlugin";
 import loadPlugin from "lib/loadPlugin";
 import settings from "lib/settings";
+import { classifyStoreError, fetchStoreJson } from "lib/storeClient";
 import FileBrowser from "pages/fileBrowser";
 import Plugin from "pages/plugin";
 import helpers from "utils/helpers";
@@ -380,15 +381,11 @@ export default function PluginsInclude(updates) {
 	async function searchRemotely(query) {
 		if (!query) return [];
 		try {
-			const response = await fetch(
+			const results = await fetchStoreJson(
 				withSupportedEditor(
 					`${config.API_BASE}/plugins?name=${encodeURIComponent(query)}`,
 				),
 			);
-			if (!response.ok) {
-				throw new Error(`Store API returned HTTP ${response.status}`);
-			}
-			const results = await response.json();
 			if (!Array.isArray(results)) {
 				return [];
 			}
@@ -402,12 +399,9 @@ export default function PluginsInclude(updates) {
 				/>
 			));
 		} catch (error) {
-			$list.all.setAttribute(
-				"empty-msg",
-				"Plugin Store unavailable. Check connection and try again.",
-			);
-			window.log("error", "Failed to search remotely:");
-			window.log("error", error);
+			const msg = classifyStoreError(error).message;
+			$list.all.setAttribute("empty-msg", msg);
+			window.log("error", "Failed to search remotely:", error);
 			return [];
 		}
 	}
@@ -482,21 +476,11 @@ export default function PluginsInclude(updates) {
 		if (filterState.type === "orderBy") {
 			const page = filterState.nextPage || 1;
 			try {
-				let response;
-				if (filterState.value === "top_rated") {
-					response = await fetch(
-						withSupportedEditor(
-							`${config.API_BASE}/plugins?explore=random&page=${page}&limit=${LIMIT}`,
-						),
-					);
-				} else {
-					response = await fetch(
-						withSupportedEditor(
-							`${config.API_BASE}/plugin?orderBy=${filterState.value}&page=${page}&limit=${LIMIT}`,
-						),
-					);
-				}
-				const items = await response.json();
+				const url =
+					filterState.value === "top_rated"
+						? `${config.API_BASE}/plugins?explore=random&page=${page}&limit=${LIMIT}`
+						: `${config.API_BASE}/plugin?orderBy=${filterState.value}&page=${page}&limit=${LIMIT}`;
+				const items = await fetchStoreJson(withSupportedEditor(url));
 				if (!Array.isArray(items)) {
 					return { items: [], hasMore: false };
 				}
@@ -505,7 +489,7 @@ export default function PluginsInclude(updates) {
 				return { items, hasMore: hasMoreResults };
 			} catch (error) {
 				console.error("Failed to fetch ordered plugins:", error);
-				return { items: [], hasMore: false };
+				throw error;
 			}
 		}
 
@@ -531,12 +515,11 @@ export default function PluginsInclude(updates) {
 
 			try {
 				const page = filterState.nextPage;
-				const response = await fetch(
+				const data = await fetchStoreJson(
 					withSupportedEditor(
 						`${config.API_BASE}/plugins?page=${page}&limit=${LIMIT}`,
 					),
 				);
-				const data = await response.json();
 				filterState.nextPage = page + 1;
 
 				if (!Array.isArray(data) || !data.length) {
@@ -632,17 +615,14 @@ export default function PluginsInclude(updates) {
 		try {
 			isLoading = true;
 
+			$list.all.querySelector(".store-error-state")?.remove();
 			$list.all.setAttribute("empty-msg", strings["loading..."]);
 
-			const response = await fetch(
+			const newPlugins = await fetchStoreJson(
 				withSupportedEditor(
 					`${config.API_BASE}/plugins?page=${currentPage}&limit=${LIMIT}`,
 				),
 			);
-			if (!response.ok) {
-				throw new Error(`Store API returned HTTP ${response.status}`);
-			}
-			const newPlugins = await response.json();
 			if (!Array.isArray(newPlugins)) {
 				throw new Error("Invalid plugin catalog response");
 			}
@@ -677,11 +657,33 @@ export default function PluginsInclude(updates) {
 			$list.all.setAttribute("empty-msg", strings["no plugins found"]);
 		} catch (error) {
 			window.log("error", error);
-			$list.all.setAttribute(
-				"empty-msg",
-				"Plugin Store unavailable. Check connection and try again.",
-			);
+			const msg = classifyStoreError(error).message;
+			$list.all.setAttribute("empty-msg", msg);
 			hasMore = false;
+			if (
+				!plugins.all.length &&
+				!$list.all.querySelector(".store-error-state")
+			) {
+				$list.all.append(
+					<div
+						className="store-error-state"
+						style={{ padding: "24px 16px", textAlign: "center" }}
+					>
+						<p style={{ margin: "0 0 12px", opacity: 0.85 }}>{msg}</p>
+						<button
+							type="button"
+							className="btn"
+							onclick={() => {
+								hasMore = true;
+								currentPage = 1;
+								getAllPlugins();
+							}}
+						>
+							Retry
+						</button>
+					</div>,
+				);
+			}
 		} finally {
 			isLoading = false;
 		}
@@ -727,29 +729,41 @@ export default function PluginsInclude(updates) {
 
 				plugins.owned.push(plugin);
 			});
-		} else if (!(await auth.getLoggedInUser())) {
-			console.log("Not logged in");
-			$list.owned.setAttribute("empty-msg", strings["login-to-view"]);
-			return;
+		} else {
+			let user = null;
+			try {
+				user = await auth.getLoggedInUser();
+			} catch (error) {
+				$list.owned.setAttribute(
+					"empty-msg",
+					classifyStoreError(error).message,
+				);
+				return;
+			}
+			if (!user) {
+				$list.owned.setAttribute("empty-msg", strings["login-to-view"]);
+				return;
+			}
 		}
 
 		try {
-			const res = await fetch(`${config.API_BASE}/plugins?owned=true`);
-			if (res.ok) {
-				const ownedPlugins = await res.json();
-				if (Array.isArray(ownedPlugins)) {
-					ownedPlugins.forEach((plugin) => {
-						if (
-							!iapPurchases.find(({ productIds }) =>
-								productIds.includes(plugin.sku),
-							)
-						) {
-							plugins.owned.push(plugin);
-						}
-					});
-				}
+			const ownedPlugins = await fetchStoreJson(
+				`${config.API_BASE}/plugins?owned=true`,
+			);
+			if (Array.isArray(ownedPlugins)) {
+				ownedPlugins.forEach((plugin) => {
+					if (
+						!iapPurchases.find(({ productIds }) =>
+							productIds.includes(plugin.sku),
+						)
+					) {
+						plugins.owned.push(plugin);
+					}
+				});
 			}
-		} catch (error) {}
+		} catch (error) {
+			window.log("error", error);
+		}
 
 		for (const plugin of plugins.owned) {
 			plugin.installed = Boolean(

@@ -12,6 +12,7 @@ import InstallState from "lib/installState";
 import loadPlugin from "lib/loadPlugin";
 import settings from "lib/settings";
 import { interstitialAd } from "lib/startAd";
+import { classifyStoreError, fetchStoreJson } from "lib/storeClient";
 import FileBrowser from "pages/fileBrowser";
 import plugin from "pages/plugin";
 import helpers from "utils/helpers";
@@ -149,12 +150,14 @@ async function loadMorePlugins() {
 		isLoading = true;
 		startLoading($explore);
 
-		const response = await fetch(
+		const newPlugins = await fetchStoreJson(
 			withSupportedEditor(
 				`${config.API_BASE}/plugins?page=${currentPage}&limit=${LIMIT}`,
 			),
 		);
-		const newPlugins = await response.json();
+		if (!Array.isArray(newPlugins)) {
+			throw new Error("Invalid plugin catalog response");
+		}
 
 		if (newPlugins.length < LIMIT) {
 			hasMore = false;
@@ -205,8 +208,21 @@ async function loadFilteredPlugins(filterState, isInitial = false) {
 
 		updateHeight($searchResult);
 	} catch (error) {
-		window.log("error", "Error loading filtered plugins:");
-		window.log("error", error);
+		window.log("error", "Error loading filtered plugins:", error);
+		if (isInitial) {
+			$searchResult.append(
+				<div className="error">
+					<span>{classifyStoreError(error).message}</span>
+					<button
+						type="button"
+						className="btn-retry"
+						onclick={() => loadFilteredPlugins(filterState, true)}
+					>
+						Retry
+					</button>
+				</div>,
+			);
+		}
 	} finally {
 		isFilterLoading = false;
 	}
@@ -227,9 +243,20 @@ async function runSearch(query) {
 	$searchResult.onscroll = null;
 
 	$searchResult.content = "";
-	const status = await helpers.checkAPIStatus();
-	if (!status) {
-		$searchResult.content = <span className="error">{strings.api_error}</span>;
+	const health = await helpers.checkAPIHealth();
+	if (!health.ok) {
+		$searchResult.content = (
+			<div className="error">
+				<span>{health.message}</span>
+				<button
+					type="button"
+					className="btn-retry"
+					onclick={() => runSearch(query)}
+				>
+					Retry
+				</button>
+			</div>
+		);
 		return;
 	}
 
@@ -238,20 +265,21 @@ async function runSearch(query) {
 
 	try {
 		$searchResult.classList.add("loading");
-		const plugins = await fsOperation(
+		const plugins = await fetchStoreJson(
 			withSupportedEditor(
 				Url.join(config.API_BASE, `plugins?name=${encodeURIComponent(query)}`),
 			),
-		).readFile("json");
+		);
 
 		installedPlugins = await listInstalledPlugins();
-		$searchResult.content = plugins.length ? (
-			plugins.map(ListItem)
-		) : (
-			<span className="error empty">
-				{strings["no plugins found"] || strings.empty || "No plugins found"}
-			</span>
-		);
+		$searchResult.content =
+			Array.isArray(plugins) && plugins.length ? (
+				plugins.map(ListItem)
+			) : (
+				<span className="error empty">
+					{strings["no plugins found"] || strings.empty || "No plugins found"}
+				</span>
+			);
 		updateHeight($searchResult);
 	} catch (error) {
 		window.log("error", error);
@@ -463,9 +491,21 @@ async function loadInstalled() {
 async function loadExplore() {
 	if (this.collapsed) return;
 
-	const status = await helpers.checkAPIStatus();
-	if (!status) {
-		$explore.$ul.content = <span className="error">{strings.api_error}</span>;
+	const health = await helpers.checkAPIHealth();
+	if (!health.ok) {
+		$explore.$ul.content = (
+			<div className="error">
+				<span>{health.message}</span>
+				<button
+					type="button"
+					className="btn-retry"
+					onclick={() => loadExplore.call(this)}
+				>
+					Retry
+				</button>
+			</div>
+		);
+		updateHeight($explore);
 		return;
 	}
 
@@ -474,24 +514,45 @@ async function loadExplore() {
 		currentPage = 1;
 		hasMore = true;
 
-		const response = await fetch(
+		const plugins = await fetchStoreJson(
 			withSupportedEditor(
 				`${config.API_BASE}/plugins?page=${currentPage}&limit=${LIMIT}`,
 			),
 		);
-		const plugins = await response.json();
+		if (!Array.isArray(plugins)) {
+			throw new Error("Invalid plugin catalog response");
+		}
 
 		if (plugins.length < LIMIT) {
 			hasMore = false;
 		}
 
 		installedPlugins = await listInstalledPlugins();
-		$explore.$ul.content = plugins.map(ListItem);
+		$explore.$ul.content = plugins.length ? (
+			plugins.map(ListItem)
+		) : (
+			<span className="error empty">
+				{strings["no plugins found"] || "No plugins found"}
+			</span>
+		);
 		currentPage++;
 		updateHeight($explore);
 	} catch (error) {
+		const msg = classifyStoreError(error).message;
 		console.error("Failed to load plugins in sidebar explore:", error);
-		$explore.$ul.content = <span className="error">{strings.error}</span>;
+		$explore.$ul.content = (
+			<div className="error">
+				<span>{msg}</span>
+				<button
+					type="button"
+					className="btn-retry"
+					onclick={() => loadExplore.call(this)}
+				>
+					Retry
+				</button>
+			</div>
+		);
+		updateHeight($explore);
 	} finally {
 		stopLoading($explore);
 	}
@@ -538,32 +599,17 @@ async function getFilteredPlugins(filterState) {
 
 	if (filterState.type === "orderBy") {
 		const page = filterState.nextPage || 1;
-		try {
-			let response;
-			if (filterState.value === "top_rated") {
-				response = await fetch(
-					withSupportedEditor(
-						`${config.API_BASE}/plugins?explore=random&page=${page}&limit=${LIMIT}`,
-					),
-				);
-			} else {
-				response = await fetch(
-					withSupportedEditor(
-						`${config.API_BASE}/plugin?orderBy=${filterState.value}&page=${page}&limit=${LIMIT}`,
-					),
-				);
-			}
-			const items = await response.json();
-			if (!Array.isArray(items)) {
-				return { items: [], hasMore: false };
-			}
-			filterState.nextPage = page + 1;
-			const hasMore = items.length === LIMIT;
-			return { items, hasMore };
-		} catch (error) {
-			console.error(`Failed to get Filtered Plugins: `, error);
+		const url =
+			filterState.value === "top_rated"
+				? `${config.API_BASE}/plugins?explore=random&page=${page}&limit=${LIMIT}`
+				: `${config.API_BASE}/plugin?orderBy=${filterState.value}&page=${page}&limit=${LIMIT}`;
+		const items = await fetchStoreJson(withSupportedEditor(url));
+		if (!Array.isArray(items)) {
 			return { items: [], hasMore: false };
 		}
+		filterState.nextPage = page + 1;
+		const hasMore = items.length === LIMIT;
+		return { items, hasMore };
 	}
 
 	if (!Array.isArray(filterState.buffer)) {
@@ -588,12 +634,11 @@ async function getFilteredPlugins(filterState) {
 
 		try {
 			const page = filterState.nextPage;
-			const response = await fetch(
+			const data = await fetchStoreJson(
 				withSupportedEditor(
 					`${config.API_BASE}/plugins?page=${page}&limit=${LIMIT}`,
 				),
 			);
-			const data = await response.json();
 			filterState.nextPage = page + 1;
 
 			if (!Array.isArray(data) || !data.length) {
