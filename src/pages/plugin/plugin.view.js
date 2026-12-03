@@ -265,7 +265,7 @@ export default (props) => {
 								: [{ name: author, role: "Developer", github: authorGithub }];
 
 							return contributorsList.map(({ name, role, github }) => {
-								let dp = Url.join(config.API_BASE, `../user.png`);
+								let dp = Url.join(config.BASE_URL, "user.svg");
 								if (github) {
 									dp = `https://avatars.githubusercontent.com/${github}`;
 								}

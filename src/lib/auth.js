@@ -51,6 +51,7 @@ const loginEvents = {
 class AuthService {
 	#loginCallbacks = new Set();
 	#loginTimeout = null;
+	#pendingUserRequest = null;
 
 	constructor() {
 		loginEvents.addListener(() => {
@@ -115,6 +116,7 @@ class AuthService {
 		}
 
 		loggedInUser = null;
+		this.#pendingUserRequest = null;
 		window.__sscAuthToken = null;
 		localStorage.removeItem(CACHE_USER_KEY);
 		clearTimeout(cacheTimeout);
@@ -136,50 +138,64 @@ class AuthService {
 	 */
 	async getLoggedInUser(forceFetch = false) {
 		if (loggedInUser && !forceFetch) return loggedInUser;
-
-		await this.#ensureTokenLoaded();
-
-		try {
-			const res = await fetchWithTimeout(`${config.API_BASE}/login`, {
-				timeoutMs: 12_000,
-			});
-
-			if (res.ok) {
-				loggedInUser = await res.json();
-				localStorage.setItem(CACHE_USER_KEY, JSON.stringify(loggedInUser));
-				clearTimeout(cacheTimeout);
-				cacheTimeout = setTimeout(() => (loggedInUser = null), 600_000);
-				return loggedInUser;
-			}
-
-			if (res.status === 401) {
-				loggedInUser = null;
-				window.__sscAuthToken = null;
-				localStorage.removeItem(CACHE_USER_KEY);
-				loginEvents.emit(null);
-				return null;
-			}
-
-			const info = classifyStoreError(res.status);
-			throw new StoreApiError(info.message, info);
-		} catch (error) {
-			const info = classifyStoreError(error);
-			const cachedRaw = localStorage.getItem(CACHE_USER_KEY);
-			if (
-				(info.code === "OFFLINE" ||
-					info.code === "TIMEOUT" ||
-					info.code === "NETWORK") &&
-				cachedRaw
-			) {
-				try {
-					return JSON.parse(cachedRaw);
-				} catch {}
-			}
-			console.error("Unable to fetch user info:", info.message, error);
-			throw error instanceof StoreApiError
-				? error
-				: new StoreApiError(info.message, info);
+		if (!forceFetch && this.#pendingUserRequest) {
+			return this.#pendingUserRequest;
 		}
+
+		const request = (async () => {
+			await this.#ensureTokenLoaded();
+
+			try {
+				const res = await fetchWithTimeout(`${config.API_BASE}/login`, {
+					timeoutMs: 12_000,
+				});
+
+				if (res.ok) {
+					const user = await res.json();
+					if (this.#pendingUserRequest !== request) return null;
+					loggedInUser = user;
+					localStorage.setItem(CACHE_USER_KEY, JSON.stringify(loggedInUser));
+					clearTimeout(cacheTimeout);
+					cacheTimeout = setTimeout(() => (loggedInUser = null), 600_000);
+					return loggedInUser;
+				}
+
+				if (res.status === 401) {
+					loggedInUser = null;
+					window.__sscAuthToken = null;
+					localStorage.removeItem(CACHE_USER_KEY);
+					loginEvents.emit(null);
+					return null;
+				}
+
+				const info = classifyStoreError(res.status);
+				throw new StoreApiError(info.message, info);
+			} catch (error) {
+				const info = classifyStoreError(error);
+				const cachedRaw = localStorage.getItem(CACHE_USER_KEY);
+				if (
+					(info.code === "OFFLINE" ||
+						info.code === "TIMEOUT" ||
+						info.code === "NETWORK") &&
+					cachedRaw
+				) {
+					try {
+						return JSON.parse(cachedRaw);
+					} catch {}
+				}
+				console.error("Unable to fetch user info:", info.message, error);
+				throw error instanceof StoreApiError
+					? error
+					: new StoreApiError(info.message, info);
+			} finally {
+				if (this.#pendingUserRequest === request) {
+					this.#pendingUserRequest = null;
+				}
+			}
+		})();
+
+		this.#pendingUserRequest = request;
+		return request;
 	}
 
 	getCachedUser() {

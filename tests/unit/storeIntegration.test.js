@@ -462,4 +462,31 @@ it("handles 401 session expiry, 404/500 errors, and offline cache fallback clean
 	const expired = await authMod.default.getLoggedInUser(true);
 	expect(expired).toBeNull();
 	expect(mockWindow.__sscAuthToken).toBeNull();
+	expect(mockLocalStorage.getItem("cached-logged-in-user")).toBeNull();
+
+	// Deduplicates concurrent getLoggedInUser() lookups and clears state on logout()
+	let resolveFetch;
+	const callsBefore = fetchMock.mock.calls.length;
+	fetchMock.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				resolveFetch = resolve;
+			}),
+	);
+	const p1 = authMod.default.getLoggedInUser();
+	const p2 = authMod.default.getLoggedInUser();
+	await new Promise((r) => setTimeout(r, 0));
+	expect(fetchMock.mock.calls.length).toBe(callsBefore + 1);
+	resolveFetch({
+		ok: true,
+		status: 200,
+		json: async () => ({ id: 9, name: "Concurrent", github: "conc" }),
+	});
+	const [u1, u2] = await Promise.all([p1, p2]);
+	expect(u1.github).toBe("conc");
+	expect(u2).toBe(u1);
+
+	fetchMock.mockResolvedValueOnce({ ok: true, status: 200 });
+	expect(await authMod.default.logout()).toBe(true);
+	expect(mockLocalStorage.getItem("cached-logged-in-user")).toBeNull();
 });
