@@ -178,3 +178,125 @@ The Android UI shall provide:
 - **Phase E — UX and acceptance design:** finalize screens, states, reporting, notifications, and end-to-end acceptance tests.
 
 No source code, build files, dependencies, or application behavior are changed by this PRD addition.
+
+
+---
+
+## 11. Built-in Browser + Browser MCP Automation (YT-04)
+
+**Status:** Approved product requirement; architecture reference reviewed; implementation not started.
+
+### 11.1 Core decision
+
+SS Coding shall include its own first-party, in-app Android browser. The YouTube Agent Ecosystem shall interact with websites through this browser using a first-party Browser MCP server. The browser is part of the application, not a link-out to Chrome and not a requirement to install a separate desktop browser extension.
+
+**Browser-first rule:** For website UI tasks—including reading pages, navigating, clicking, typing, scrolling, taking screenshots, uploading user-approved files, entering titles/descriptions/hashtags, and publishing through a website UI—the agent must use the in-app Browser MCP tools. It must not silently switch to direct website APIs, hidden HTTP endpoints, or DOM/network shortcuts as an alternative execution path.
+
+### 11.2 API-key and authentication policy
+
+- Do not require a YouTube Data API key or YouTube API integration for the browser-driven channel workflow.
+- Do not ask the user to paste website passwords, session cookies, or API keys into agent prompts.
+- The user signs into YouTube and other websites directly in the built-in browser. The browser retains the site's authenticated session using Android WebView's protected app-private profile/storage.
+- The agent operates through the already-authenticated browser session and visible website UI, subject to the site's normal authentication and security challenges.
+- AI model/CLI provider authentication is a separate concern: use the supported CLI's own sign-in/OAuth flow where available. This browser requirement does not magically remove the need for an authenticated AI runtime.
+- No claim of "zero credentials of any kind": website login and model-provider login may still be needed, but users should not need to create/paste a YouTube API key for the specified browser workflow.
+- OAuth tokens, browser cookies, passwords, and session storage must never be exposed to agent context, tool output, screenshots, logs, or generated reports.
+
+### 11.3 Browser application requirements
+
+- First-party browser screen embedded in SS Coding, with address/search bar, back/forward, reload, tab switcher, new tab, close tab, desktop/mobile mode, downloads, and browser settings.
+- Multi-tab browser session management with per-tab URL, title, loading state, and active/agent-controlled state.
+- Persistent authenticated profile with user-controlled clear site data, clear cookies, and sign-out controls.
+- Support file upload through Android document picker and downloads through controlled app storage.
+- Provide visible browser status when an agent is observing or controlling a tab.
+- Provide pause/stop/unlock controls so the user can immediately regain control.
+- Support screenshots and page content inspection without exposing password fields, one-time codes, payment fields, or other sensitive values to the agent.
+- Preserve normal Android WebView security controls; do not disable TLS validation or broadly grant file access.
+
+### 11.4 Browser MCP tool contract
+
+Expose browser capabilities as a first-party MCP server available to compatible local and cloud agent runtimes. The initial tool contract shall include:
+
+- `browser_list_tabs`: list tabs and agent-control status.
+- `browser_open_url`: navigate to a URL.
+- `browser_read_page`: read page structure/accessibility information and visible content.
+- `browser_find`: find an element by visible text, role, or description and return a fresh element reference.
+- `browser_get_page_text`: extract readable page text.
+- `browser_screenshot`: capture the visible browser page.
+- `browser_computer`: click, type, press keys, hover, scroll, and perform coordinate-based interaction against the latest screenshot.
+- `browser_form_input`: fill text fields, select options, and toggle supported controls.
+- `browser_batch`: execute a bounded sequence of predictable browser actions.
+- `browser_upload_file`: upload a user-selected file through the document picker.
+- `browser_handle_dialog`: handle visible alert, confirm, and prompt dialogs.
+- `browser_lock`: lock/unlock browser tabs during multi-step agent tasks.
+- `browser_get_console` / `browser_get_network`: inspect permitted console and network diagnostics where supported.
+
+Tool names and schemas may be refined during technical design, but all browser interactions must remain auditable MCP tool calls.
+
+### 11.5 Agent interaction loop
+
+The standard interaction loop is:
+
+1. Open the requested website in the built-in browser.
+2. Read the page structure and visible text.
+3. Identify the next target element and action.
+4. Execute one or a bounded set of MCP actions.
+5. Re-read the page or capture a screenshot to verify the result.
+6. Recover from navigation, modal, stale element, or loading changes by inspecting the page again.
+7. Continue until the requested task is complete or requires user input.
+8. Report the final result and relevant evidence.
+
+The agent must not assume that a click succeeded. It must verify the resulting page state before proceeding to the next consequential step.
+
+### 11.6 YouTube browser workflow
+
+The YouTube agent shall use the browser MCP for the following UI-driven operations:
+
+- Open YouTube Studio and inspect the currently signed-in channel.
+- Read channel/video dashboard information visible to the user.
+- Open content creation/upload pages.
+- Select and upload the approved media file.
+- Enter title, description, hashtags, tags, and other visible metadata.
+- Set audience, visibility, scheduling, and other available publishing options.
+- Review the final upload form and publishing state.
+- Submit the publish/schedule action according to the user's saved automation policy.
+- Reopen the relevant page and verify that the video appears with the expected status.
+- Read available analytics and comments through the authenticated website UI.
+
+The agent must stop for user intervention if the site requests CAPTCHA, security verification, re-authentication, or an unexpected sensitive confirmation. It must not attempt to bypass those controls.
+
+### 11.7 Permissions and action policy
+
+- Reading pages and screenshots is allowed only for the user-authorized active website/session.
+- Navigation, search, scrolling, and ordinary form preparation may be automated within the configured workflow.
+- Public publishing is permitted only after the user explicitly enables automatic publishing and defines channel, content, visibility, and schedule policies.
+- Before final public publish, the agent must validate the content and the target channel against the configured policy. If a material detail is uncertain or outside policy, pause and ask.
+- Deleting videos, permanently deleting comments, account/security changes, payment actions, purchases, and changes to ownership require explicit user confirmation.
+- Browser actions must be attributable to an agent, workflow, tab, and timestamp in the audit log.
+- Provide emergency stop, per-tab unlock, global browser automation pause, and channel workflow pause.
+
+### 11.8 Technical feasibility and limitations
+
+- **High feasibility** for an Android in-app WebView with a native CDP bridge and an MCP tool server. AntiGem demonstrates this architectural pattern in its Android application.
+- A WebView CDP bridge can provide page inspection, screenshots, input events, console diagnostics, and tab control. The exact implementation must be validated against the SS Coding Cordova/WebView architecture; AntiGem's Kotlin implementation is a reference, not a drop-in dependency.
+- The current SS Coding app is Cordova/WebView-based, whereas AntiGem's browser implementation is Android-native WebView. A secure native Cordova plugin/bridge is therefore the likely integration boundary.
+- Google sign-in and other sites may behave differently inside embedded WebViews. The app must test sign-in compatibility and provide a safe user-driven authentication fallback; do not promise every website will allow embedded login.
+- Browser UI automation is inherently more fragile than a stable official API: website layout changes, localization, modals, bot checks, CAPTCHA, session expiry, upload limits, and quota/rate limits can interrupt workflows.
+- Browser-based automation does not bypass YouTube policies, account restrictions, copyright rules, or website terms.
+- Cloud agents cannot directly control a browser that exists only on an offline phone. Cloud-to-device browser control requires the phone to be online and connected through an authenticated, encrypted bridge; otherwise the job must wait or use a separately provisioned browser session only if the user explicitly permits it.
+- Do not promise unattended 24/7 browser control on Android. Reliable scheduled execution requires an online device/browser session or a separately authorized cloud browser session.
+
+### 11.9 Acceptance criteria
+
+1. SS Coding opens and manages websites inside its own browser without launching Chrome.
+2. User can sign into YouTube manually in the browser and the session remains available after normal app restarts, subject to site/session expiry.
+3. No YouTube API key is required for the browser-driven workflow.
+4. An agent can list tabs, open a page, read its structure/text, find a button, click it, type text, scroll, and capture a screenshot through MCP.
+5. Agent actions are visibly indicated and can be stopped/unlocked by the user.
+6. The agent verifies page state after consequential actions and does not assume success.
+7. Sensitive form values and authentication material are redacted from tool results and logs.
+8. A test upload can be completed as private/unlisted using the browser workflow before public automation is enabled.
+9. Public publishing only proceeds when the user's explicit automation policy permits it.
+10. CAPTCHA, re-authentication, security challenges, unexpected confirmations, or policy ambiguity safely pause the workflow.
+11. Cloud agents can only control the device browser while the authenticated device bridge is online and authorized.
+12. No source code or build configuration is changed as part of this PRD update.
